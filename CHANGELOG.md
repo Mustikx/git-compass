@@ -4,6 +4,10 @@ All notable changes to Git Compass are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Changed
+- New Marketplace title and description, so Git Compass is easier to find when you search for a Git graph, blame or history extension.
+- The README now opens with what makes Git Compass different, a comparison with GitLens, and short clips of the commit graph, Undo Last Action, the Recovery view, the Conflicts view, pre-push checks and blame.
+
 ## [1.2.0] - 2026-11-13
 
 ### Added
