@@ -11,10 +11,18 @@ let glabRunner;
 let ghRunner;
 let gitlabUser;
 
+const NO_FORGE_REMOTE = "Launchpad shows pull requests for repositories on GitHub or GitLab. This repository's remotes point somewhere else.";
+
+function cliError(err, stderr, missing) {
+  if (err.code === 'ENOENT') return new Error(missing);
+  const text = (stderr || err.message).trim();
+  return new Error(/none of the git remotes|no git remotes found/i.test(text) ? NO_FORGE_REMOTE : text);
+}
+
 function run(cmd, cwd, args, missing) {
   return new Promise((resolve, reject) => {
     execFile(cmd, args, { cwd, maxBuffer: 32 * 1024 * 1024, windowsHide: true, env: { ...process.env, GLAB_NO_PROMPT: '1', NO_COLOR: '1' } }, (err, stdout, stderr) => {
-      if (err) reject(new Error(err.code === 'ENOENT' ? missing : (stderr || err.message).trim()));
+      if (err) reject(cliError(err, stderr, missing));
       else resolve(stdout);
     });
   });
@@ -177,6 +185,7 @@ function register(context) {
 
 module.exports = {
   register,
+  cliError,
   gh,
   glab,
   setRunners,
