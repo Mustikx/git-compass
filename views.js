@@ -173,7 +173,7 @@ function limitFor(key) {
 function gh(cwd, args) {
   return new Promise((resolve, reject) => {
     execFile('gh', args, { cwd, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) reject(forge.cliError(err, stderr, 'Install the GitHub CLI (gh) and run gh auth login to see pull requests.'));
+      if (err) reject(new Error(err.code === 'ENOENT' ? 'Install the GitHub CLI (gh) and run gh auth login to see pull requests.' : (stderr || err.message).trim()));
       else resolve(stdout);
     });
   });

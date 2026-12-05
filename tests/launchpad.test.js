@@ -1,9 +1,7 @@
 const { vscode, state, reset, makeRepo, createContext } = require('./helpers/vscode');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const forge = require('../forge');
-const views = require('../views');
-const { checksState, classifyPr, groupLaunchpad } = views;
+const { checksState, classifyPr, groupLaunchpad } = require('../views');
 
 const pr = (number, extra = {}) => ({
   number,
@@ -81,19 +79,4 @@ test('groupLaunchpad orders groups and moves pinned and snoozed items', () => {
   ]);
   assert.equal(groups.at(-1).group.collapsed, true);
   assert.deepEqual(groupLaunchpad([]), []);
-});
-
-test('cliError translates missing GitHub/GitLab remotes and preserves other errors', () => {
-  const missing = 'Install the GitHub CLI (gh) and run gh auth login to see pull requests.';
-  const expected = "Launchpad shows pull requests for repositories on GitHub or GitLab. This repository's remotes point somewhere else.";
-  assert.equal(
-    forge.cliError(new Error('Command failed'), 'none of the git remotes configured for this repository point to a known GitHub host.\n', missing).message,
-    expected
-  );
-  assert.equal(
-    forge.cliError(new Error('Command failed'), 'no git remotes found for this repository', missing).message,
-    expected
-  );
-  assert.equal(forge.cliError(Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }), '', missing).message, missing);
-  assert.equal(forge.cliError(new Error('Command failed'), '  HTTP 502 Bad Gateway \n', missing).message, 'HTTP 502 Bad Gateway');
 });

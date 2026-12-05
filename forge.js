@@ -13,16 +13,10 @@ let gitlabUser;
 
 const NO_FORGE_REMOTE = "Launchpad shows pull requests for repositories on GitHub or GitLab. This repository's remotes point somewhere else.";
 
-function cliError(err, stderr, missing) {
-  if (err.code === 'ENOENT') return new Error(missing);
-  const text = (stderr || err.message).trim();
-  return new Error(/none of the git remotes|no git remotes found/i.test(text) ? NO_FORGE_REMOTE : text);
-}
-
 function run(cmd, cwd, args, missing) {
   return new Promise((resolve, reject) => {
     execFile(cmd, args, { cwd, maxBuffer: 32 * 1024 * 1024, windowsHide: true, env: { ...process.env, GLAB_NO_PROMPT: '1', NO_COLOR: '1' } }, (err, stdout, stderr) => {
-      if (err) reject(cliError(err, stderr, missing));
+      if (err) reject(new Error(err.code === 'ENOENT' ? missing : (stderr || err.message).trim()));
       else resolve(stdout);
     });
   });
@@ -118,13 +112,18 @@ async function gitlabUsername(root) {
 
 // The three lists Launchpad needs: authored by me, waiting for my review, assigned to me.
 async function listForLaunchpad(root, ghFields) {
-  if ((await kind(root)) === 'gitlab') {
-    const user = await gitlabUsername(root);
-    const list = (flag) => glab(root, ['mr', 'list', `--${flag}`, user, '--per-page', '100', '--output', 'json']).then((out) => (JSON.parse(out || '[]') || []).map(mapMergeRequest));
-    return Promise.all([list('author'), list('reviewer'), list('assignee')]);
+  try {
+    if ((await kind(root)) === 'gitlab') {
+      const user = await gitlabUsername(root);
+      const list = (flag) => glab(root, ['mr', 'list', `--${flag}`, user, '--per-page', '100', '--output', 'json']).then((out) => (JSON.parse(out || '[]') || []).map(mapMergeRequest));
+      return await Promise.all([list('author'), list('reviewer'), list('assignee')]);
+    }
+    const list = (extra) => gh(root, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', ghFields, ...extra]).then(JSON.parse);
+    return await Promise.all([list(['--author', '@me']), list(['--search', 'review-requested:@me']), list(['--search', 'assignee:@me'])]);
+  } catch (err) {
+    if (/none of the git remotes|no git remotes found/i.test(err.message)) throw new Error(NO_FORGE_REMOTE);
+    throw err;
   }
-  const list = (extra) => gh(root, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', ghFields, ...extra]).then(JSON.parse);
-  return Promise.all([list(['--author', '@me']), list(['--search', 'review-requested:@me']), list(['--search', 'assignee:@me'])]);
 }
 
 function checkoutArgs(k, number) {
@@ -185,7 +184,6 @@ function register(context) {
 
 module.exports = {
   register,
-  cliError,
   gh,
   glab,
   setRunners,
