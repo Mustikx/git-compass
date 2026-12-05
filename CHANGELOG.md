@@ -4,6 +4,8 @@ All notable changes to Git Compass are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-05
+
 ### Changed
 - New Marketplace title and description, so Git Compass is easier to find when you search for a Git graph, blame or history extension.
 - The README now opens with what makes Git Compass different, a comparison with GitLens, and short clips of the commit graph, Undo Last Action, the Recovery view, the Conflicts view, pre-push checks and blame.
@@ -160,7 +162,8 @@ First public preview.
 - An enable setting for every view and feature.
 - Disabled in untrusted workspaces. Runs on the workspace side in remote setups.
 
-[Unreleased]: https://github.com/prashanthviru/git-compass/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/prashanthviru/git-compass/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/prashanthviru/git-compass/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/prashanthviru/git-compass/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/prashanthviru/git-compass/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/prashanthviru/git-compass/compare/v0.2.3...v1.0.0
