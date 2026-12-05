@@ -1,8 +1,32 @@
 # Git Compass
 
-Find your way around any Git repository from inside VS Code. You get blame, file and line history, a visual history chart, worktrees, branch compare, an interactive rebase editor, a pull request Launchpad and optional AI helpers. Everything is free and works on public and private repositories, with no account or sign-up.
+**A free Git toolkit for VS Code: commit graph, blame, file history, worktrees, undo for any Git mistake and a pull request Launchpad. It works on private repositories too, with no account, no sign-up and no telemetry.**
 
-Found a bug or have an idea? [Open an issue](https://github.com/prashanthviru/git-compass/issues).
+![Git Compass side bar and commit graph](media/hero.gif)
+
+## Why Git Compass?
+
+- **Free on private repositories.** The commit graph, visual file history, worktrees and pull request Launchpad all work on your company's private repos at no cost.
+- **Undo any Git mistake.** Undo Last Action reverses a commit, amend, merge, pull, rebase, reset or squash, and tells you exactly what will change first. The Recovery view restores deleted branches.
+- **Catch problems before you push.** Pre-push checks look for secrets, leftover conflict markers, `console.log` and `debugger` lines, oversized files and commits made as the wrong identity.
+- **Pull requests without leaving the editor.** See which pull requests need your review, are blocked or are ready to merge, and create, merge or resolve conflicts on them from VS Code. Works with GitHub and GitLab.
+- **Bring your own AI, or none.** Commit messages, pull request descriptions and reviews from Claude Code, Codex, Ollama, OpenAI, Anthropic or any compatible tool. AI is off until you turn it on.
+
+### How it compares
+
+| | Git Compass | GitLens Community (free) | GitLens Pro (paid) |
+|---|:-:|:-:|:-:|
+| Blame, file and line history | ✅ | ✅ | ✅ |
+| Commit graph on private repos | ✅ | ❌ | ✅ |
+| Visual file history on private repos | ✅ | ❌ | ✅ |
+| Worktrees on private repos | ✅ | ❌ | ✅ |
+| Pull request Launchpad | ✅ | ❌ | ✅ |
+| Account required | No | No | Yes |
+| Price | Free | Free | Paid subscription |
+
+*Based on GitKraken's published [GitLens Community vs. Pro](https://help.gitkraken.com/gitlens/gitlens-community-vs-gitlens-pro/) comparison as of December 2026. GitLens is a trademark of Axosoft, LLC dba GitKraken; Git Compass is not affiliated with it.*
+
+Found a bug or have an idea? [Open an issue](https://github.com/prashanthviru/git-compass/issues). If Git Compass saves you time, a ⭐ on [GitHub](https://github.com/prashanthviru/git-compass) or a rating on the [Marketplace](https://marketplace.visualstudio.com/items?itemName=Prashanthviru.git-compass&ssr=false#review-details) helps other people find it.
 
 ## Install
 
@@ -32,7 +56,7 @@ npm run package
 
 Then, in the Extensions view, open the **…** menu, choose **Install from VSIX…** and pick `git-compass.vsix`. In VSCodium you can also run `codium --install-extension git-compass.vsix`.
 
-### 3. First steps
+### First steps
 
 - Open a folder that is a Git repository and trust it when VS Code asks. Git Compass stays off in Restricted Mode.
 - For **Launchpad**, install the [GitHub CLI](https://cli.github.com) and run `gh auth login`.
@@ -43,10 +67,6 @@ Then, in the Extensions view, open the **…** menu, choose **Install from VSIX�
 
 - **Update:** VS Code updates Marketplace installs automatically. For a `.vsix`, install the newer file the same way.
 - **Uninstall:** open the Extensions view, select Git Compass and choose **Uninstall**, or run `code --uninstall-extension Prashanthviru.git-compass`.
-
-## Screenshots
-
-Screenshots and short clips are coming soon.
 
 ## Features
 
@@ -64,6 +84,10 @@ Screenshots and short clips are coming soon.
 | **Launchpad** | Your open pull requests grouped as Needs Your Review, Blocked, Ready to Merge, Waiting for Review, Assigned to You and Drafts. Create a pull request, merge any pull request (squash, merge commit, rebase or auto-merge when checks pass, with warnings for failing checks, missing approval, conflicts or drafts), resolve a pull request's conflicts locally, pin, snooze, check out, or open in a new worktree. Needs the GitHub CLI. |
 
 ### Undo, recovery and commit actions
+![Undo Last Action removes a commit and keeps its changes staged](media/undo.gif)
+
+![Restoring a deleted branch from the Recovery view](media/recovery.gif)
+
 - **Undo Last Action** undoes the last thing that happened to your branch: a commit (its changes stay staged), an amend, a merge, a pull, a rebase, a reset, a cherry-pick, a revert or a squash. It says exactly what will change first, and stops instead of overwriting uncommitted work. If the commit is already pushed, it offers **Revert Instead**. Undoing can itself be undone from the Recovery view.
 - **Commit actions** (right-click a commit in any view):
   - Cherry-pick into the current branch.
@@ -79,6 +103,10 @@ Screenshots and short clips are coming soon.
 - Click a commit to open it. Create a branch or tag, cherry-pick, revert or copy the SHA from its row.
 
 ### Pull requests, merging and conflicts
+![Resolving a rebase conflict from the Conflicts view](media/conflicts.gif)
+
+![Pre-push checks catching a console.log before pushing](media/prepush.gif)
+
 - **Create Pull Request** opens a form in VS Code: pick the base branch, edit the title and description (prefilled from your repository's pull request template or your commits), add reviewers and labels, choose draft, or let AI write it. If the branch isn't on origin yet, Git Compass offers to push it first.
 - **Merge** a pull request from Launchpad, or merge or rebase branches locally from the Branches view.
 - **Resolve conflicts** in the Conflicts view, including conflicts on a pull request: Git Compass checks the branch out, merges the base in, and lets you push the result when you're done.
@@ -96,6 +124,8 @@ Screenshots and short clips are coming soon.
 | **Search Commits** | Search by message, author, file, code added or removed, regex, or SHA. |
 
 ### In the editor
+![Current-line blame, the blame hover card and file blame](media/blame.gif)
+
 - **Current-line blame** at the end of the line, with a hover card that links to the changes, the previous revision and the full commit, and can copy the SHA.
 - **Status bar blame** for the current line.
 - **File annotations**: full-file blame in the gutter, a heatmap of how recent each line is, or highlights for lines changed since the last commit.
@@ -143,7 +173,7 @@ Open the Command Palette and type **Git Compass**:
 
 | Area | Commands |
 |---|---|
-| Identity | Switch Git Identity…, Add Git Identity…
+| Identity | Switch Git Identity…, Add Git Identity… |
 | History | Show File History, Show Line History, Open Visual File History, Open Previous / Next Revision, Show Commit Graph, Show Code Owners and Contributors |
 | Undo and recovery | Undo Last Action…, Amend Last Commit…, Clean Up Branches… |
 | Compare and search | Compare Branch with…, Compare File with Branch…, Search Commits… |

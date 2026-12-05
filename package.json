@@ -1,7 +1,7 @@
 {
   "name": "git-compass",
-  "displayName": "Git Compass",
-  "description": "Blame, file and line history, visual history, worktrees, branch compare, a pull request Launchpad and AI commit tools, all free on any repository.",
+  "displayName": "Git Compass: Git Graph, Blame, History & PR Launchpad",
+  "description": "Free Git toolkit: commit graph, blame, file and line history, worktrees, undo for any Git mistake, a GitHub and GitLab pull request Launchpad and optional AI commit messages. Works on private repos, no account needed.",
   "version": "1.2.0",
   "publisher": "Prashanthviru",
   "author": {
@@ -26,19 +26,32 @@
   "categories": [
     "SCM Providers",
     "Visualization",
+    "AI",
     "Other"
   ],
   "keywords": [
     "git",
+    "git graph",
+    "commit graph",
     "blame",
+    "git blame",
     "history",
+    "git history",
+    "file history",
+    "line history",
     "worktree",
     "compare",
     "pull request",
+    "merge request",
     "launchpad",
+    "github",
+    "gitlab",
     "rebase",
+    "merge conflicts",
+    "undo",
     "code review",
-    "commit message"
+    "commit message",
+    "ai"
   ],
   "engines": {
     "vscode": "^1.90.0"
