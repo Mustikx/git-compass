@@ -11,3 +11,5 @@ SECURITY.md
 **/*.map
 resources/icon.svg
 scripts/**
+marketing/**
+media/**
