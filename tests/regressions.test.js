@@ -370,8 +370,11 @@ test('pull requests from forks open in their own worktree, also the second time'
   await state.commands.get('gitCompass.launchpad.openWorktree')(node);
   const said = state.messages.filter(([kind]) => kind === 'info').map(([, m]) => m);
   assert.deepEqual(errors(), []);
-  assert.ok(said[0].startsWith(`Worktree ready for #8 at ${r.root}-pr-8`));
-  assert.ok(said[1].startsWith(`Already checked out for #8 at ${r.root}-pr-8`));
+  // Compare folders, not text: Windows has more than one way to write the same path.
+  for (const [i, start] of ['Worktree ready', 'Already checked out'].entries()) {
+    const [, folder] = new RegExp(`^${start} for #8 at (.+?)\\. (?:Install|Commits) `).exec(said[i]);
+    assert.ok(g.samePath(folder, `${r.root}-pr-8`), said[i]);
+  }
 });
 
 test('a conflicting squash merge does not point to Continue', async () => {
