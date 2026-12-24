@@ -328,9 +328,10 @@ async function createTagAt(node) {
   if (message === undefined) return undefined;
   await g.git(root, message.trim() ? ['tag', '-a', '-m', message.trim(), '--end-of-options', name, commit.hash] : ['tag', '--end-of-options', name, commit.hash]);
   views.refreshAll();
-  const pick = await vscode.window.showInformationMessage(`Created tag ${name} at ${commit.short}.`, 'Push Tag to origin');
-  if (pick && (await views.confirm(`Push tag ${name} to origin?`, `Runs: git push origin refs/tags/${name}`, 'Push Tag'))) {
-    await g.remote(root, ['push', 'origin', `refs/tags/${name}`], (repo) => repo.push('origin', `refs/tags/${name}`));
+  const remote = await g.remoteName(root);
+  const pick = await vscode.window.showInformationMessage(`Created tag ${name} at ${commit.short}.`, `Push Tag to ${remote}`);
+  if (pick && (await views.confirm(`Push tag ${name} to ${remote}?`, `Runs: git push ${remote} refs/tags/${name}`, 'Push Tag'))) {
+    await g.remote(root, ['push', remote, `refs/tags/${name}`], (repo) => repo.push(remote, `refs/tags/${name}`));
     vscode.window.showInformationMessage(`Pushed tag ${name}.`);
   }
   return name;
@@ -395,7 +396,9 @@ async function squashFrom(node) {
   if (!(await views.confirm(`Squash ${commits.length} commits on ${branch} into one?`, detail, 'Squash'))) return false;
   const message = `${subject.trim()}\n\n${oldestFirst.map((c) => `* ${c.subject}`).join('\n')}\n`;
   const tree = (await g.git(root, ['rev-parse', 'HEAD^{tree}'])).trim();
-  const sha = (await withMessageFile(message, (file) => gitEdit(root, ['commit-tree', ...(parent ? ['-p', parent] : []), '-F', file, tree]))).trim();
+  // commit-tree ignores commit.gpgSign, unlike git commit.
+  const sign = (await g.git(root, ['config', '--type=bool', '--get', 'commit.gpgSign']).catch(() => '')).trim() === 'true';
+  const sha = (await withMessageFile(message, (file) => gitEdit(root, ['commit-tree', ...(sign ? ['-S'] : []), ...(parent ? ['-p', parent] : []), '-F', file, tree]))).trim();
   await g.git(root, ['update-ref', '-m', `squash: ${commits.length} commits into ${quote(subject.trim())}`, 'HEAD', sha, head]);
   done(`Squashed ${commits.length} commits into ${quote(subject.trim())}.`);
   return sha;

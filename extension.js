@@ -72,7 +72,7 @@ function describeStatus(s) {
       summary = `You committed directly on **${s.branch}**, which is ${why}. Put the work on a branch and open a pull request instead of pushing to ${s.branch}.`;
       actions.push({ ...createBranch, title: 'Create a branch from here' });
     } else if (s.incoming) {
-      text = `$(arrow-down) ${s.branch} · ${plural(s.incoming, 'new commit')} on origin`;
+      text = `$(arrow-down) ${s.branch} · ${plural(s.incoming, 'new commit')} on ${s.remote || 'origin'}`;
       summary = `Others pushed ${plural(s.incoming, 'commit')} to **${s.branch}**. Pull to get them before you start new work.`;
       actions.push({ title: 'Pull', icon: 'cloud-download', command: 'git.pull' });
     } else {
@@ -134,6 +134,7 @@ async function refreshStatus() {
     behind: counts.behind,
     unpushed: head?.ahead || 0,
     incoming: head?.behind || 0,
+    remote: head?.upstream?.remote,
     changed,
     worktree: path.basename(root),
     worktreeCount: worktrees.length,
@@ -204,6 +205,7 @@ async function activate(context) {
   for (const name of ['./forge', './editor', './visualHistory', './rebase', './ai', './conflicts', './pullRequests', './identities', './prePush', './recovery', './cleanup', './ownership', './graph']) optional(name)?.register(context);
 
   g.onRepoChange(context, scheduleStatus, 300);
+  g.onRepoChange(context, g.refreshRevisions, 300);
   context.subscriptions.push(
     vscode.window.onDidChangeActiveTextEditor(scheduleStatus),
     vscode.window.onDidChangeWindowState((s) => s.focused && scheduleStatus()),

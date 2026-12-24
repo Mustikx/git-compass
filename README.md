@@ -77,7 +77,7 @@ Then, in the Extensions view, open the **…** menu, choose **Install from VSIX�
 | **Commits** | The current branch's commits, with unpushed ones highlighted. Expand a commit to see its files and open any diff. |
 | **Branches** | Local branches with ahead/behind counts against their upstream. Switch, compare, merge into the current branch (merge commit, fast-forward only or squash), rebase onto, update from the base branch, create a pull request, copy the name or delete. |
 | **Remotes** | Each remote and its branches. |
-| **Stashes** | Your stashes and their files. Apply, pop or drop. |
+| **Stashes** | Your stashes and their files, untracked ones included. Apply, pop or drop. |
 | **Tags** | Tags and their commits. Compare a tag with your branch, or delete it. |
 | **Worktrees** | Every worktree, with ahead/behind and uncommitted counts. Create, open in a new window or this one, reveal or remove. |
 | **Recovery** | What happened to your branches in plain words ("Committed "fix login"", "Switched from main to feature/x", "Reset to HEAD~1"). Go back to any point (a backup branch is saved first), start a branch there, or restore a deleted branch. |
@@ -107,12 +107,12 @@ Then, in the Extensions view, open the **…** menu, choose **Install from VSIX�
 
 ![Pre-push checks catching a console.log before pushing](media/prepush.gif)
 
-- **Create Pull Request** opens a form in VS Code: pick the base branch, edit the title and description (prefilled from your repository's pull request template or your commits), add reviewers and labels, choose draft, or let AI write it. If the branch isn't on origin yet, Git Compass offers to push it first.
+- **Create Pull Request** opens a form in VS Code: pick the base branch, edit the title and description (prefilled from your repository's pull request template or your commits), add reviewers and labels, choose draft, or let AI write it. If the branch isn't on the remote yet, Git Compass offers to push it first.
 - **Merge** a pull request from Launchpad, or merge or rebase branches locally from the Branches view.
-- **Resolve conflicts** in the Conflicts view, including conflicts on a pull request: Git Compass checks the branch out, merges the base in, and lets you push the result when you're done.
-- **Pre-push checks**: before Git Compass pushes, it looks at the commits being pushed for possible secrets, leftover conflict markers, debug code (`console.log`, `.only(`, `debugger`), very large files, commits made as the wrong identity and `fixup!`/WIP commits, and asks before pushing if anything turns up. You can also require a ticket reference in commit messages. Run **Check Branch Before Push** at any time.
+- **Resolve conflicts** in the Conflicts view, including conflicts on a pull request: Git Compass checks the branch out, merges the base in, and lets you push the result when you're done, to the contributor's fork if that is where it came from.
+- **Pre-push checks**: before Git Compass pushes, it looks at the commits being pushed for possible secrets (also ones a later commit removed), leftover conflict markers, debug code (`console.log`, `.only(`, `debugger`), very large files, commits made as the wrong identity and `fixup!`/WIP commits, and asks before pushing if anything turns up. You can also require a ticket reference in commit messages. Run **Check Branch Before Push** at any time.
 - **Code owners**: the form suggests the CODEOWNERS of the files you changed as reviewers.
-- **GitLab**: when origin is on GitLab, Launchpad, Create, Merge, check out and resolve conflicts work with merge requests through the [GitLab CLI](https://gitlab.com/gitlab-org/cli) (`glab auth login`).
+- **GitLab**: when your remote is on GitLab, Launchpad, Create, Merge, check out and resolve conflicts work with merge requests through the [GitLab CLI](https://gitlab.com/gitlab-org/cli) (`glab auth login`).
 - Anything that changes GitHub, GitLab or your remote asks you to confirm first. Git Compass pushes only with an explicit branch name, never force-pushes, and refuses to push protected branches.
 
 ### Git Compass Inspect side bar
@@ -129,10 +129,11 @@ Then, in the Extensions view, open the **…** menu, choose **Install from VSIX�
 - **Current-line blame** at the end of the line, with a hover card that links to the changes, the previous revision and the full commit, and can copy the SHA.
 - **Status bar blame** for the current line.
 - **File annotations**: full-file blame in the gutter, a heatmap of how recent each line is, or highlights for lines changed since the last commit.
-- **CodeLens** above functions and classes, showing who changed them last and how many people have.
+- **CodeLens** above functions and classes, showing who changed them last and how many people have. A row that would repeat the one above it is left out.
 - **Blame that skips noise**: commits listed in `.git-blame-ignore-revs` (bulk reformatting, renames) are skipped, and **Toggle Blame Ignoring Whitespace** skips whitespace-only changes.
 - **Code owners and contributors**: right-click a file or folder to see its CODEOWNERS rule, who wrote the lines there today, and who has committed most, overall and recently.
 - **Revision navigation**: step a file back and forward through its history.
+- **Images** show as images in diffs and older revisions.
 - **Visual File History**: an interactive timeline of a file's commits by author and size.
 - **Interactive rebase editor**: reorder commits by dragging, pick an action for each, then start or abort.
 - **Branch status bar**: says where you are in plain words ("feature/x · 3 commits ahead of main", "Editing main directly · 6 changes") and turns amber only when something needs attention. Hover or click it for the next step: move changes to a branch, update from main, pull, or create a pull request.
@@ -218,7 +219,7 @@ Every part of Git Compass can be turned off.
 | `gitCompass.protectedBranches` | `main`, `master`, … | Branches that turn the status bar amber |
 | `gitCompass.branchCleanup.staleDays` | `90` | Clean Up Branches suggests branches with no commits for this long. `0` turns this off |
 | `gitCompass.launchpad.statusBar.enabled` | `true` | Launchpad counts in the status bar |
-| `gitCompass.launchpad.provider` | `auto` | `auto`, `github` or `gitlab`. Auto uses GitLab when origin's host has "gitlab" in its name |
+| `gitCompass.launchpad.provider` | `auto` | `auto`, `github` or `gitlab`. Auto uses GitLab when your remote's host has "gitlab" in its name |
 | `gitCompass.pr.defaultDraft` | `false` | Tick "Create as draft" by default in the Create Pull Request form |
 | `gitCompass.pr.deleteBranchAfterMerge` | `false` | Offer deleting the branch first when merging a pull request |
 | `gitCompass.prePush.enabled` | `true` | Check commits before Git Compass pushes them |
@@ -229,6 +230,7 @@ Every part of Git Compass can be turned off.
 | `gitCompass.ai.cli.command` / `.args` / `.promptInput` | | The command-line tool to run and how it receives the prompt |
 | `gitCompass.ai.openaiCompatible.baseUrl` / `.model` | | Endpoint and model for OpenAI-compatible APIs |
 | `gitCompass.ai.anthropic.baseUrl` / `.model` | | Endpoint and model for the Anthropic API |
+| `gitCompass.ai.anthropic.maxTokens` | `8192` | Longest answer to ask the Anthropic API for |
 | `gitCompass.ai.vscodeLm.vendor` / `.family` | | Which VS Code language model to use |
 | `gitCompass.ai.apiKeyEnvVar` | | Read the API key from this environment variable instead |
 | `gitCompass.ai.maxContextChars` | `120000` | Largest diff or history sent in one request |

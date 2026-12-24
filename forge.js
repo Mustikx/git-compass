@@ -49,7 +49,8 @@ async function kind(root) {
     kindCache.set(
       root,
       g
-        .git(root, ['remote', 'get-url', 'origin'])
+        .remoteName(root)
+        .then((name) => g.git(root, ['remote', 'get-url', name]))
         .then((url) => kindFromUrl(url.trim()))
         .catch(() => 'github')
     );
@@ -119,6 +120,24 @@ async function listForLaunchpad(root, ghFields) {
   return Promise.all([list(['--author', '@me']), list(['--search', 'review-requested:@me']), list(['--search', 'assignee:@me'])]);
 }
 
+// Pull or merge requests waiting for my review.
+async function listReviewRequests(root, ghFields) {
+  if ((await kind(root)) === 'gitlab') return (await listForLaunchpad(root, ghFields))[1];
+  return JSON.parse(await gh(root, ['pr', 'list', '--search', 'review-requested:@me', '--state', 'open', '--json', ghFields, '--limit', '50']));
+}
+
+// Title, description, branches and diff of a pull or merge request.
+async function readRequest(root, number, forgeKind) {
+  const n = String(number);
+  if ((forgeKind || (await kind(root))) === 'gitlab') {
+    const [diff, view] = await Promise.all([glab(root, ['mr', 'diff', n, '--raw', '--color=never']), glab(root, ['mr', 'view', n, '--output', 'json'])]);
+    const mr = JSON.parse(view);
+    return { diff, title: mr.title || '', body: mr.description || '', headRefName: mr.source_branch || '', baseRefName: mr.target_branch || '' };
+  }
+  const [diff, view] = await Promise.all([gh(root, ['pr', 'diff', n]), gh(root, ['pr', 'view', n, '--json', 'title,body,headRefName,baseRefName'])]);
+  return { diff, ...JSON.parse(view) };
+}
+
 function checkoutArgs(k, number) {
   return k === 'gitlab' ? ['mr', 'checkout', String(number)] : ['pr', 'checkout', String(number)];
 }
@@ -128,7 +147,7 @@ async function checkout(root, number) {
   return (k === 'gitlab' ? glab : gh)(root, checkoutArgs(k, number));
 }
 
-// The ref that holds a pull/merge request's commits on origin, for forks.
+// The ref that holds a pull/merge request's commits on the main remote, for forks.
 function headRef(k, number) {
   return k === 'gitlab' ? `refs/merge-requests/${number}/head` : `pull/${number}/head`;
 }
@@ -186,6 +205,8 @@ module.exports = {
   noun,
   mapMergeRequest,
   listForLaunchpad,
+  listReviewRequests,
+  readRequest,
   checkout,
   checkoutArgs,
   headRef,

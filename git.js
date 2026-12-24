@@ -46,13 +46,14 @@ function gitError(err, stderr, stdout = '') {
 // --no-optional-locks keeps background reads (status, diff) from taking index.lock,
 // so they never make the user's own git commands fail with "index.lock exists".
 // core.quotePath=false returns non-ASCII file names as-is instead of "caf\303\251.txt",
-// and color.ui=false keeps ANSI codes out of output when a user forces color on.
-const GIT_PREFIX = ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'color.ui=false'];
+// color.ui=false keeps ANSI codes out of output when a user forces color on, and
+// log.showSignature=false keeps signature checks out of the log output we parse.
+const GIT_PREFIX = ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'color.ui=false', '-c', 'log.showSignature=false'];
 
-function git(cwd, args, { input, signal, maxBuffer = 64 * 1024 * 1024 } = {}) {
+function git(cwd, args, { input, signal, maxBuffer = 64 * 1024 * 1024, encoding = 'utf8' } = {}) {
   return new Promise((resolve, reject) => {
-    const child = execFile(gitPath(), [...GIT_PREFIX, ...args], { cwd, maxBuffer, signal, env: gitEnv(), windowsHide: true }, (err, stdout, stderr) => {
-      if (err) reject(gitError(err, stderr));
+    const child = execFile(gitPath(), [...GIT_PREFIX, ...args], { cwd, maxBuffer, signal, encoding, env: gitEnv(), windowsHide: true }, (err, stdout, stderr) => {
+      if (err) reject(Object.assign(gitError(err, String(stderr)), { stdout }));
       else resolve(stdout);
     });
     if (input !== undefined) {
@@ -149,8 +150,12 @@ function samePath(a, b) {
   return real(a) === real(b);
 }
 
+// Remotes used as the main remote of a repository, so shortRef can strip them.
+const mainRemotes = new Set(['origin']);
+
 function shortRef(ref) {
-  return ref.replace(/^origin\//, '');
+  const i = ref.indexOf('/');
+  return i > 0 && mainRemotes.has(ref.slice(0, i)) ? ref.slice(i + 1) : ref;
 }
 
 function toRel(root, fsPath) {
@@ -174,17 +179,56 @@ function statusUri(rel, status) {
   return vscode.Uri.from({ scheme: STATUS_SCHEME, path: '/' + rel, query: status });
 }
 
-const contentProvider = {
-  async provideTextDocumentContent(uri) {
-    const { root, ref, rel } = parseRefUri(uri);
-    if (!ref) return '';
-    try {
-      return await git(root, ['show', `${ref}:${rel}`]);
-    } catch {
-      return '';
-    }
+// A full SHA always has the same content; HEAD, branches and tags move.
+const FIXED_REF = /^[0-9a-f]{40,64}(?:\^\d*)*$/i;
+const revisionEmitter = new vscode.EventEmitter();
+const watchedRevisions = new Map();
+let revisionsChangedAt = 1;
+
+function isFixedRef(ref) {
+  return !ref || FIXED_REF.test(ref);
+}
+
+// Serves files at a revision as read-only files. Raw bytes (not text), so images open
+// in VS Code's image viewer.
+const revisionFs = {
+  onDidChangeFile: revisionEmitter.event,
+  watch(uri) {
+    const key = uri.toString();
+    watchedRevisions.set(key, uri);
+    return { dispose: () => watchedRevisions.delete(key) };
   },
+  async stat(uri) {
+    const { root, ref, rel } = parseRefUri(uri);
+    const size = ref ? Number(await git(root, ['cat-file', '-s', `${ref}:${rel}`]).catch(() => 0)) : 0;
+    return { type: vscode.FileType.File, ctime: 0, mtime: isFixedRef(ref) ? 1 : revisionsChangedAt, size };
+  },
+  // A file that does not exist at the revision reads as empty, so diffs of added files work.
+  async readFile(uri) {
+    const { root, ref, rel } = parseRefUri(uri);
+    if (!ref) return new Uint8Array();
+    return git(root, ['cat-file', 'blob', `${ref}:${rel}`], { encoding: 'buffer' }).catch(() => new Uint8Array());
+  },
+  readDirectory: () => [],
+  createDirectory: readOnly,
+  writeFile: readOnly,
+  delete: readOnly,
+  rename: readOnly,
 };
+
+function readOnly(uri) {
+  throw vscode.FileSystemError.NoPermissions(uri);
+}
+
+// Reloads open documents that show HEAD, a branch or a tag, which may have moved.
+function refreshRevisions() {
+  const open = new Map(watchedRevisions);
+  for (const doc of vscode.workspace.textDocuments || []) if (doc.uri.scheme === SCHEME) open.set(doc.uri.toString(), doc.uri);
+  const moved = [...open.values()].filter((uri) => !isFixedRef(parseRefUri(uri).ref));
+  if (!moved.length) return;
+  revisionsChangedAt = Date.now();
+  revisionEmitter.fire(moved.map((uri) => ({ type: vscode.FileChangeType.Changed, uri })));
+}
 
 const decorationProvider = {
   provideFileDecoration(uri) {
@@ -248,9 +292,69 @@ async function remote(root, args, viaGitExtension, run = git) {
   }
 }
 
-function fetchRef(root, ref, run = git) {
-  if (String(ref).startsWith('-')) return Promise.reject(new Error(`Refusing to fetch "${ref}": it looks like a git option.`));
-  return remote(root, ['fetch', '--end-of-options', 'origin', ref], (repo) => repo.fetch({ remote: 'origin', ref }), run);
+async function fetchRef(root, ref, run = git) {
+  if (String(ref).startsWith('-')) throw new Error(`Refusing to fetch "${ref}": it looks like a git option.`);
+  const name = await remoteName(root);
+  return remote(root, ['fetch', '--end-of-options', name, ref], (repo) => repo.fetch({ remote: name, ref }), run);
+}
+
+const remoteCache = new Map();
+
+// The main remote: origin when there is one, otherwise the only remote, the one the
+// current branch tracks, or the first one.
+async function remoteName(root) {
+  if (remoteCache.has(root)) return remoteCache.get(root);
+  const names = await remoteNames(root);
+  if (!names.length) return 'origin';
+  let name = names.includes('origin') ? 'origin' : names[0];
+  if (name !== 'origin' && names.length > 1) {
+    const branch = (await git(root, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => '')).trim();
+    const tracked = branch ? (await git(root, ['config', '--get', `branch.${branch}.remote`]).catch(() => '')).trim() : '';
+    if (names.includes(tracked)) name = tracked;
+  }
+  remoteCache.set(root, name);
+  mainRemotes.add(name);
+  return name;
+}
+
+// The commit a branch points at on a remote, or '' when the remote does not have it. The
+// full ref name matters: "login" alone would also match "fix/login".
+async function remoteSha(root, remoteOrUrl, branch) {
+  const out = await git(root, ['ls-remote', '--exit-code', remoteOrUrl, `refs/heads/${branch}`]).catch(() => '');
+  return out.split('\t')[0].trim();
+}
+
+async function remoteNames(root) {
+  return (await git(root, ['remote']).catch(() => '')).split('\n').filter(Boolean);
+}
+
+// Where git would push a branch: its own push remote (the GitHub CLI records a contributor's
+// fork there), then remote.pushDefault, then the remote it tracks under the same name, and
+// otherwise the main remote.
+async function pushTarget(root, branch) {
+  const read = async (key) => (await git(root, ['config', '--get', key]).catch(() => '')).trim();
+  const [main, names, own, pushDefault, tracked, merge] = await Promise.all([
+    remoteName(root),
+    remoteNames(root),
+    read(`branch.${branch}.pushRemote`),
+    read('remote.pushDefault'),
+    read(`branch.${branch}.remote`),
+    read(`branch.${branch}.merge`),
+  ]);
+  if (/^refs\/(?:pull|merge-requests)\//.test(merge)) throw new Error(`${branch} comes from a fork you cannot push to. Ask the author to allow edits from maintainers, or push your work as a new branch.`);
+  const pushRemote = own || pushDefault;
+  if (!pushRemote) return tracked !== main && names.includes(tracked) && merge === `refs/heads/${branch}` ? { remote: tracked, ref: branch, label: tracked } : { remote: main, ref: branch, label: main };
+  if (pushRemote === main) return { remote: main, ref: branch, label: main };
+  const name = merge.replace(/^refs\/heads\//, '');
+  // Tracking the push remote itself, by address or as "<owner>/<name>", is how the GitHub CLI
+  // sets up a pull request. Any other difference in name means the branch it started from.
+  const isRequest = tracked === pushRemote && name && (!names.includes(pushRemote) || branch.endsWith(`/${name}`));
+  return { remote: pushRemote, ref: isRequest ? name : branch, fork: true, label: pushRemote.replace(/\/\/[^@/]+@/, '//') };
+}
+
+// A branch name, or its full ref when a tag has the same name (git would pick the tag).
+async function branchRef(root, name, full = `refs/heads/${name}`) {
+  return (await refExists(root, `refs/tags/${name}`)) ? full : name;
 }
 
 function repoForUri(uri) {
@@ -259,9 +363,16 @@ function repoForUri(uri) {
   return uri.scheme === 'file' ? gitApi.getRepository(uri) : undefined;
 }
 
+let lastRoot;
+
+// The repository of the active editor. A webview (graph, pull request form) or a file
+// outside any repository has none, so stay on the last one instead of jumping to the first.
 function activeRepo() {
   if (!gitApi) return undefined;
-  return repoForUri(vscode.window.activeTextEditor?.document.uri) || gitApi.repositories[0];
+  const repo =
+    repoForUri(vscode.window.activeTextEditor?.document.uri) || gitApi.repositories.find((r) => r.rootUri.fsPath === lastRoot) || gitApi.repositories[0];
+  lastRoot = repo?.rootUri.fsPath;
+  return repo;
 }
 
 function requireRepo() {
@@ -300,31 +411,35 @@ async function refExists(root, ref) {
 
 async function resolveBases(root) {
   if (baseCache.has(root)) return baseCache.get(root);
+  const remoteId = await remoteName(root);
   const bases = [];
   const configured = config().get('baseBranches', []);
-  for (const name of configured.length ? configured : [await defaultBranch(root)].filter(Boolean)) {
-    for (const ref of [`origin/${name}`, name]) {
+  for (const name of configured.length ? configured : [await defaultBranch(root, remoteId)].filter(Boolean)) {
+    for (const ref of [`${remoteId}/${name}`, name]) {
       if (await refExists(root, ref)) {
         bases.push(ref);
         break;
       }
     }
   }
-  baseCache.set(root, bases);
+  // A missing or local-only base can still change (first commit, first push), so only
+  // remember bases that are on the remote.
+  if (bases.length && bases.every((ref) => ref.startsWith(`${remoteId}/`))) baseCache.set(root, bases);
   return bases;
 }
 
-async function defaultBranch(root) {
+async function defaultBranch(root, remoteId) {
   try {
-    return (await git(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])).trim().replace(/^origin\//, '');
+    return (await git(root, ['symbolic-ref', '--short', `refs/remotes/${remoteId}/HEAD`])).trim().slice(remoteId.length + 1);
   } catch {
-    for (const name of ['main', 'master', 'develop']) if (await refExists(root, name)) return name;
+    for (const name of ['main', 'master', 'develop']) if ((await refExists(root, `refs/remotes/${remoteId}/${name}`)) || (await refExists(root, name))) return name;
     return undefined;
   }
 }
 
 function clearBaseCache() {
   baseCache.clear();
+  remoteCache.clear();
 }
 
 async function pickRef(root, title) {
@@ -345,7 +460,15 @@ async function pickRef(root, title) {
   return pick?.label;
 }
 
+const IMAGE = /\.(?:png|jpe?g|gif|webp|bmp|ico|avif)$/i;
+
 function openDiff(left, right, title, options = { preview: true, preserveFocus: true }) {
+  // The image viewer cannot show an empty side, so open an added or deleted image on its own.
+  if (IMAGE.test(right.path)) {
+    const missing = (uri) => uri.scheme === SCHEME && !parseRefUri(uri).ref;
+    if (missing(left)) return vscode.commands.executeCommand('vscode.open', right, options, title);
+    if (missing(right)) return vscode.commands.executeCommand('vscode.open', left, options, title);
+  }
   return vscode.commands.executeCommand('vscode.diff', left, right, title, options);
 }
 
@@ -438,7 +561,8 @@ function onRepoChange(context, listener, delay = 500) {
 
 function registerShared(context) {
   context.subscriptions.push(
-    vscode.workspace.registerTextDocumentContentProvider(SCHEME, contentProvider),
+    revisionEmitter,
+    vscode.workspace.registerFileSystemProvider(SCHEME, revisionFs, { isReadonly: true, isCaseSensitive: true }),
     vscode.window.registerFileDecorationProvider(decorationProvider)
   );
 }
@@ -449,7 +573,14 @@ module.exports = {
   gitEnv,
   gitError,
   remote,
+  remoteName,
+  remoteNames,
+  remoteSha,
+  pushTarget,
+  branchRef,
   fetchRef,
+  revisionFs,
+  refreshRevisions,
   LOG_FORMAT,
   STATUS_LABEL,
   git,

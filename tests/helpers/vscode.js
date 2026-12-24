@@ -167,6 +167,15 @@ const gitApi = {
 const vscode = {
   Uri,
   EventEmitter,
+  CodeLens: class {
+    constructor(range, command) {
+      Object.assign(this, { range, command });
+    }
+  },
+  FileType: { Unknown: 0, File: 1, Directory: 2 },
+  FileChangeType: { Changed: 1, Created: 2, Deleted: 3 },
+  FileSystemError: { NoPermissions: (uri) => new Error(`No permission: ${uri}`) },
+  SymbolKind: { Class: 4, Method: 5, Constructor: 8, Function: 11 },
   TreeItem,
   ThemeIcon,
   ThemeColor,
@@ -238,6 +247,8 @@ const vscode = {
   workspace: {
     getConfiguration: configuration,
     registerTextDocumentContentProvider: () => noop,
+    registerFileSystemProvider: () => noop,
+    textDocuments: [],
     openTextDocument: async (arg) => ({ uri: arg instanceof Uri ? arg : Uri.parse('untitled:doc'), getText: () => (arg && arg.content) || '', ...arg }),
     onDidChangeConfiguration: event,
     onDidSaveTextDocument: event,
