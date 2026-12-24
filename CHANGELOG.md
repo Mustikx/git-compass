@@ -4,6 +4,8 @@ All notable changes to Git Compass are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-24
+
 This release makes pushing, stashes, identities and the pre-push checks safer, and fixes more than twenty bugs. Updating is recommended for everyone, especially if you create pull requests from VS Code.
 
 ### Highlights
@@ -219,7 +221,8 @@ First public preview.
 - An enable setting for every view and feature.
 - Disabled in untrusted workspaces. Runs on the workspace side in remote setups.
 
-[Unreleased]: https://github.com/prashanthviru/git-compass/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/prashanthviru/git-compass/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/prashanthviru/git-compass/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/prashanthviru/git-compass/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/prashanthviru/git-compass/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/prashanthviru/git-compass/compare/v1.0.0...v1.1.0
