@@ -36,7 +36,7 @@ test.beforeEach(() => reset());
 test.after(() => pr.setGhRunner());
 
 test('push refspec is explicit', () => {
-  assert.deepStrictEqual(pr.pushArgs('feature/x'), ['push', '-u', 'origin', 'HEAD:refs/heads/feature/x']);
+  assert.deepStrictEqual(pr.pushArgs('feature/x'), ['push', '-u', 'origin', 'refs/heads/feature/x:refs/heads/feature/x']);
 });
 
 test('refuses to push protected, base or detached branches', () => {

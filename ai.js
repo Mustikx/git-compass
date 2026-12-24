@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const g = require('./git');
+const forge = require('./forge');
 const providers = require('./aiProviders');
 
 const NOISE = [
@@ -134,7 +135,8 @@ async function generateCommitMessage(arg) {
     diff = all;
     scope = 'unstaged';
   }
-  const recent = (await g.git(root, ['log', '-15', '--no-merges', '--format=%s'])).trim();
+  // A new repository has no commits yet, which git log reports as an error.
+  const recent = (await g.git(root, ['log', '-15', '--no-merges', '--format=%s']).catch(() => '')).trim();
   const message = stripFences(
     await ask(
       'Writing commit message',
@@ -144,7 +146,7 @@ async function generateCommitMessage(arg) {
         'Add a short body after a blank line only when the reason for the change is not obvious from the subject.',
         'Reply with the commit message only, with no quotes, code fences or commentary.',
       ].join(' '),
-      `Recent commit subjects:\n${recent}\n\nDiff:\n${diff}`,
+      `Recent commit subjects:\n${recent || '(none yet, this is the first commit)'}\n\nDiff:\n${diff}`,
       root
     )
   );
@@ -217,31 +219,30 @@ async function createPrWithGh(root, branch, base, doc) {
     'Create Pull Request'
   );
   if (ok !== 'Create Pull Request') return;
-  let remoteSha = '';
-  try {
-    remoteSha = (await g.git(root, ['ls-remote', '--exit-code', '--heads', 'origin', branch])).split('\t')[0].trim();
-  } catch {
-    remoteSha = '';
-  }
+  const pr = require('./pullRequests');
+  const target = await pr.pushTarget(root, branch);
+  const remote = target.label;
+  const remoteSha = await g.remoteSha(root, target.remote, target.ref);
   if (!remoteSha) {
-    vscode.window.showWarningMessage(`${branch} is not on origin yet. Push it first, then create the pull request again.`);
+    vscode.window.showWarningMessage(`${branch} is not on ${remote} yet. Push it first, then create the pull request again.`);
     return;
   }
-  const localSha = (await g.git(root, ['rev-parse', 'HEAD'])).trim();
+  const localSha = (await g.git(root, ['rev-parse', `refs/heads/${branch}`])).trim();
   if (remoteSha !== localSha) {
     const go = await vscode.window.showWarningMessage(
-      `origin/${branch} is not at your latest commit.`,
-      { modal: true, detail: 'The pull request will only contain what is on origin. Push first if you want your latest commits included.' },
+      `${remote}/${branch} is not at your latest commit.`,
+      { modal: true, detail: `The pull request will only contain what is on ${remote}. Push first if you want your latest commits included.` },
       'Create Anyway'
     );
     if (go !== 'Create Anyway') return;
   }
+  const head = await pr.headFor(root, target);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-compass-pr-'));
   const bodyFile = path.join(dir, 'body.md');
   fs.writeFileSync(bodyFile, body);
   try {
     const out = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Creating pull request…' }, () =>
-      gh(root, ['pr', 'create', '--base', baseName, '--head', branch, '--title', title, '--body-file', bodyFile])
+      gh(root, ['pr', 'create', '--base', baseName, '--head', head, '--title', title, '--body-file', bodyFile])
     );
     const url = out.trim().split('\n').pop();
     if ((await vscode.window.showInformationMessage(`Pull request created: ${url}`, 'Open')) === 'Open') {
@@ -334,14 +335,15 @@ async function workingTarget(root) {
 }
 
 async function prTarget(root, pr) {
-  const n = String(pr.number);
-  const [diff, view] = await Promise.all([gh(root, ['pr', 'diff', n]), gh(root, ['pr', 'view', n, '--json', 'title,body,headRefName,baseRefName'])]);
-  const info = JSON.parse(view);
+  const kind = pr.forge || (await forge.kind(root));
+  const id = `${kind === 'gitlab' ? '!' : '#'}${pr.number}`;
+  const noun = forge.noun(kind);
+  const { diff, title, body, headRefName, baseRefName } = await forge.readRequest(root, pr.number, kind);
   return {
     root,
-    label: `pull request #${n} "${info.title}"`,
-    heading: `#${n} ${info.title}`,
-    context: `Pull request #${n}: ${info.title}\n${info.headRefName} → ${info.baseRefName}\n\nDescription:\n${info.body || '(empty)'}\n\nDiff:\n${stripNoiseFromDiff(diff)}`,
+    label: `${noun} ${id} "${title}"`,
+    heading: `${id} ${title}`,
+    context: `${noun[0].toUpperCase()}${noun.slice(1)} ${id}: ${title}\n${headRefName} → ${baseRefName}\n\nDescription:\n${body || '(empty)'}\n\nDiff:\n${stripNoiseFromDiff(diff)}`,
   };
 }
 
@@ -607,18 +609,20 @@ async function startWork() {
 
 async function startReview() {
   const root = g.requireRepo();
-  const prs = JSON.parse(await gh(root, ['pr', 'list', '--search', 'review-requested:@me', '--state', 'open', '--json', 'number,title,headRefName,url,isCrossRepository', '--limit', '50']));
+  const prs = await forge.listReviewRequests(root, 'number,title,headRefName,url,isCrossRepository');
+  const kind = await forge.kind(root);
+  const mark = kind === 'gitlab' ? '!' : '#';
   if (!prs.length) {
-    vscode.window.showInformationMessage('No pull requests are waiting for your review.');
+    vscode.window.showInformationMessage(`No ${forge.noun(kind)}s are waiting for your review.`);
     return;
   }
   const pick = await vscode.window.showQuickPick(
-    prs.map((pr) => ({ label: `#${pr.number} ${pr.title}`, description: pr.headRefName, pr })),
+    prs.map((pr) => ({ label: `${mark}${pr.number} ${pr.title}`, description: pr.headRefName, pr })),
     { title: 'Start Review of…', matchOnDescription: true }
   );
   if (!pick) return;
   await runReview(await prTarget(root, pick.pr));
-  const choice = await vscode.window.showInformationMessage(`Review of #${pick.pr.number} is ready.`, 'Open in Worktree');
+  const choice = await vscode.window.showInformationMessage(`Review of ${mark}${pick.pr.number} is ready.`, 'Open in Worktree');
   if (choice === 'Open in Worktree') await vscode.commands.executeCommand('gitCompass.launchpad.openWorktree', { type: 'pr', root, pr: pick.pr });
 }
 

@@ -103,7 +103,7 @@ async function readGraph(root, scope, limit) {
   const [out, remotesOut, branchesOut] = await Promise.all([
     g.git(root, ['log', '--date-order', `-n${limit + 1}`, FORMAT, ...scopeArgs(scope), '--']),
     g.git(root, ['remote']).catch(() => ''),
-    g.git(root, ['for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads', 'refs/remotes']).catch(() => ''),
+    g.git(root, ['for-each-ref', '--sort=-committerdate', '--format=%(refname:lstrip=2)', 'refs/heads', 'refs/remotes']).catch(() => ''),
   ]);
   const remotes = remotesOut.split('\n').filter(Boolean);
   const list = parseGraphLog(out);

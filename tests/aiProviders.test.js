@@ -87,6 +87,7 @@ describe('OpenAI-compatible requests', () => {
     assert.equal(p.parseOpenAiResponse({ choices: [{ message: { content: ' hi ' } }] }), 'hi');
     assert.equal(p.parseOpenAiResponse({ choices: [{ message: { content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] } }] }), 'ab');
     assert.throws(() => p.parseOpenAiResponse({ choices: [] }), /empty answer/);
+    assert.throws(() => p.parseOpenAiResponse({ choices: [{ finish_reason: 'length', message: { content: 'half' } }] }), /cut off/);
   });
 });
 
@@ -96,7 +97,7 @@ describe('Anthropic requests', () => {
     assert.equal(r.url, 'https://api.anthropic.com/v1/messages');
     assert.equal(r.init.headers['x-api-key'], 'sk-ant-xyz12345');
     assert.equal(r.init.headers['anthropic-version'], '2023-06-01');
-    assert.deepEqual(JSON.parse(r.init.body), { model: 'm', max_tokens: 4096, messages: [{ role: 'user', content: 'u' }], system: 'sys' });
+    assert.deepEqual(JSON.parse(r.init.body), { model: 'm', max_tokens: 8192, messages: [{ role: 'user', content: 'u' }], system: 'sys' });
     assert.equal(p.buildAnthropicRequest({ baseUrl: 'https://proxy.example/v1/', model: 'm', key: 'k', system: '', user: 'u' }).url, 'https://proxy.example/v1/messages');
   });
 
