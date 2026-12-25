@@ -36,7 +36,7 @@ function classifyBranches(branches, { merged = new Set(), current, protectedList
 }
 
 async function readBranches(root) {
-  const out = await g.git(root, ['for-each-ref', `--format=%(refname:short)${SEP}%(objectname)${SEP}%(upstream:short)${SEP}%(upstream:track)${SEP}%(committerdate:unix)${SEP}%(committerdate:relative)${SEP}%(subject)`, 'refs/heads']);
+  const out = await g.git(root, ['for-each-ref', `--format=%(refname:lstrip=2)${SEP}%(objectname)${SEP}%(upstream:short)${SEP}%(upstream:track)${SEP}%(committerdate:unix)${SEP}%(committerdate:relative)${SEP}%(subject)`, 'refs/heads']);
   return out
     .split('\n')
     .filter(Boolean)
@@ -53,7 +53,7 @@ async function findCandidates(root) {
     readBranches(root),
     g.git(root, ['symbolic-ref', '--short', '-q', 'HEAD']).then((s) => s.trim()).catch(() => ''),
     g.git(root, ['worktree', 'list', '--porcelain']).then(g.parseWorktrees).catch(() => []),
-    baseRef ? g.git(root, ['branch', '--format=%(refname:short)', '--merged', baseRef]).catch(() => '') : '',
+    baseRef ? g.git(root, ['for-each-ref', '--format=%(refname:lstrip=2)', `--merged=${baseRef}`, 'refs/heads']).catch(() => '') : '',
   ]);
   const cfg = g.config();
   return classifyBranches(branches, {
@@ -71,7 +71,7 @@ async function cleanUpBranches(arg) {
   const root = arg?.root || g.requireRepo();
   const candidates = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Looking for branches to clean up…' }, async () => {
     // Prune first so branches whose remote was deleted show up as "remote deleted".
-    await gitEdit(root, ['fetch', '--prune', '--quiet', 'origin']).catch(() => {});
+    await gitEdit(root, ['fetch', '--prune', '--quiet', await g.remoteName(root)]).catch(() => {});
     return findCandidates(root);
   });
   if (!candidates.length) {

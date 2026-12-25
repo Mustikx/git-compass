@@ -304,9 +304,16 @@ async function afterOperation(result, label) {
   } else if (label) vscode.window.showInformationMessage(label);
 }
 
+// The model's answer as file content: without a code fence around it, and ending in a
+// newline when the file did.
+function fileFromAnswer(text, existing) {
+  const fence = /^\s*```[^\n`]*\n([\s\S]*?)\n?```\s*$/.exec(text);
+  const body = (fence ? fence[1] : String(text)).replace(/\n+$/, '');
+  return /\n$/.test(existing) ? `${body}\n` : body;
+}
+
 async function suggestResolution(node) {
   const providers = require('./aiProviders');
-  const { stripFences } = require('./ai');
   const { root, file } = nodeFile(node);
   const read = (rev) => g.git(root, ['show', rev]).catch(() => '');
   const [working, base, ours, theirs] = await Promise.all([fs.promises.readFile(path.join(root, file), 'utf8').catch(() => ''), read(`:1:${file}`), read(`:2:${file}`), read(`:3:${file}`)]);
@@ -321,6 +328,8 @@ async function suggestResolution(node) {
   ]
     .filter(Boolean)
     .join('\n\n');
+  // Cut-off input would give back a file with parts missing.
+  if (context.length > providers.settings().maxContextChars) throw new Error(`${file} is too large for an AI suggestion. Resolve it in the merge editor, or raise "gitCompass.ai.maxContextChars".`);
   const text = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Git Compass AI: resolving ${path.basename(file)}…`, cancellable: true }, (_p, token) =>
     providers.complete({
       prompt: 'Resolve the merge conflict in the input. Keep the intent of both sides where they are compatible, prefer the incoming side only when they truly contradict, and remove every conflict marker. Reply with the complete resolved file content only, no explanations and no code fences.',
@@ -329,7 +338,7 @@ async function suggestResolution(node) {
       cwd: root,
     })
   );
-  const proposal = stripFences(text);
+  const proposal = fileFromAnswer(text, working);
   const uri = vscode.Uri.from({ scheme: PROPOSAL_SCHEME, path: `/${file}`, query: String(Date.now()) });
   proposals.set(uri.toString(), proposal);
   await vscode.commands.executeCommand('vscode.diff', g.fileUri(root, file), uri, `${path.basename(file)} (working copy ↔ AI suggestion)`);
@@ -446,6 +455,7 @@ function register(context) {
 module.exports = {
   register,
   refresh,
+  fileFromAnswer,
   gitEdit,
   detectOperation,
   parseStatus,

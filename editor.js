@@ -499,6 +499,16 @@ function toggleAnnotation(mode) {
   updateAnnotationContext();
 }
 
+// Call after user.name changes, so "You" follows the new identity.
+function refreshUser() {
+  userNames.clear();
+  userNameValues.clear();
+  if (!codeLensEmitter) return;
+  scheduleLine(0);
+  renderVisible();
+  codeLensEmitter.fire();
+}
+
 function clearAnnotations() {
   const uri = vscode.window.activeTextEditor?.document.uri.toString();
   if (!uri) return;
@@ -509,6 +519,40 @@ function clearAnnotations() {
 
 const LENS_KINDS = () =>
   new Set([vscode.SymbolKind.Function, vscode.SymbolKind.Method, vscode.SymbolKind.Class, vscode.SymbolKind.Constructor]);
+
+/** The two CodeLens commands for a range: its most recent change, and its authors. */
+function lensCommands(info, blame, me, range) {
+  const authors = new Map();
+  let latest;
+  let total = 0;
+  for (let i = range.start.line; i <= range.end.line; i++) {
+    const c = lineInfo(blame, i);
+    if (!c) continue;
+    total++;
+    const who = c.uncommitted || c.author === me ? 'You' : c.author;
+    authors.set(who, (authors.get(who) || 0) + 1);
+    const time = c.uncommitted ? Infinity : c.time;
+    if (!latest || time > latest.sortTime) latest = { ...c, sortTime: time, who };
+  }
+  if (!latest) return [];
+  const list = [...authors.entries()].sort((a, b) => b[1] - a[1]);
+  const more = list.length > 1 ? ' and others' : '';
+  return [
+    latest.uncommitted
+      ? { title: 'You, uncommitted changes', command: 'gitCompass.blame.openWorkingChanges', arguments: [info.root, info.rel] }
+      : {
+          title: `${latest.who}, ${relativeTime(latest.time)}`,
+          tooltip: latest.summary,
+          command: 'gitCompass.blame.openChanges',
+          arguments: changeArgs(info, latest),
+        },
+    {
+      title: `${list.length} author${list.length > 1 ? 's' : ''} (${list[0][0]}${more})`,
+      command: 'gitCompass.blame.showAuthors',
+      arguments: [list, total],
+    },
+  ];
+}
 
 const codeLensProvider = {
   get onDidChangeCodeLenses() {
@@ -533,59 +577,28 @@ const codeLensProvider = {
       add(s);
       for (const child of s.children || []) add(child);
     }
-    const lenses = [];
-    for (const range of ranges) {
-      const at = new vscode.Range(range.start.line, 0, range.start.line, 0);
-      for (const kind of ['recent', 'authors']) {
-        const lens = new vscode.CodeLens(at);
-        lens.meta = { doc, info, range, kind };
-        lenses.push(lens);
-      }
-    }
-    return lenses;
-  },
-  async resolveCodeLens(lens) {
-    const { doc, info, range, kind } = lens.meta;
+    if (!ranges.length) return [];
+    ranges.sort((a, b) => a.start.line - b.start.line);
     // While the file has unsaved edits, reuse the last blame instead of re-blaming the
     // whole file after every pause in typing. Lenses refresh on save.
     const previous = doc.isDirty ? blameCache.get(doc.uri.toString()) : undefined;
     const blame = await (previous ? previous.promise : fullBlame(doc, info));
     const me = await userName(info.root);
-    const authors = new Map();
-    let latest;
-    let total = 0;
-    for (let i = range.start.line; i <= range.end.line; i++) {
-      const c = lineInfo(blame, i);
-      if (!c) continue;
-      total++;
-      const who = c.uncommitted || c.author === me ? 'You' : c.author;
-      authors.set(who, (authors.get(who) || 0) + 1);
-      const time = c.uncommitted ? Infinity : c.time;
-      if (!latest || time > latest.sortTime) latest = { ...c, sortTime: time, who };
+    if (token.isCancellationRequested) return [];
+    const lenses = [];
+    let shown;
+    for (const range of ranges) {
+      const commands = lensCommands(info, blame, me, range);
+      if (!commands.length) continue;
+      // Some languages report every line as a function (each Dockerfile instruction, for
+      // example), so only show a row when it differs from the one above it.
+      const text = commands.map((c) => c.title).join('|');
+      if (text === shown) continue;
+      shown = text;
+      const at = new vscode.Range(range.start.line, 0, range.start.line, 0);
+      for (const command of commands) lenses.push(new vscode.CodeLens(at, command));
     }
-    if (!latest) {
-      lens.command = { title: '', command: '' };
-      return lens;
-    }
-    if (kind === 'recent') {
-      lens.command = latest.uncommitted
-        ? { title: 'You, uncommitted changes', command: 'gitCompass.blame.openWorkingChanges', arguments: [info.root, info.rel] }
-        : {
-            title: `${latest.who}, ${relativeTime(latest.time)}`,
-            tooltip: latest.summary,
-            command: 'gitCompass.blame.openChanges',
-            arguments: changeArgs(info, latest),
-          };
-    } else {
-      const list = [...authors.entries()].sort((a, b) => b[1] - a[1]);
-      const more = list.length > 1 ? ' and others' : '';
-      lens.command = {
-        title: `${list.length} author${list.length > 1 ? 's' : ''} (${list[0][0]}${more})`,
-        command: 'gitCompass.blame.showAuthors',
-        arguments: [list, total],
-      };
-    }
-    return lens;
+    return lenses;
   },
 };
 
@@ -789,8 +802,7 @@ async function register(context) {
         previous ? { status: 'M', oldPath: previous, path: filename } : { status: 'A', oldPath: filename, path: filename },
         { preview: true }
       ),
-    'gitCompass.blame.openRevision': (root, hash, filename) =>
-      vscode.window.showTextDocument(g.refUri(root, filename, hash), { preview: true }),
+    'gitCompass.blame.openRevision': (root, hash, filename) => vscode.commands.executeCommand('vscode.open', g.refUri(root, filename, hash), { preview: true }),
     'gitCompass.blame.openWorkingChanges': (root, rel) =>
       g.openDiff(g.refUri(root, rel, 'HEAD'), g.fileUri(root, rel), `${path.basename(rel)} (HEAD ↔ Working Tree)`, { preview: true }),
     'gitCompass.blame.showCommit': (root, hash) => g.showWholeCommit(root, hash),
@@ -862,4 +874,4 @@ async function register(context) {
   updateAnnotationContext();
 }
 
-module.exports = { register, blameOptions, formatLine, truncate, parseBlame, parseDiffHunks, relativeTime, heatBuckets, gutterLabel, lineInfo };
+module.exports = { register, refreshUser, blameOptions, formatLine, truncate, parseBlame, parseDiffHunks, relativeTime, heatBuckets, gutterLabel, lineInfo, codeLensProvider };

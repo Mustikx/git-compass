@@ -46,8 +46,33 @@ function checkPushAllowed(branch, base, protectedList = protectedBranches()) {
   if (base && baseName(base) === branch) throw new Error(`${branch} is the base branch. Create a pull request from a different branch.`);
 }
 
-function pushArgs(branch) {
-  return ['push', '-u', 'origin', `HEAD:refs/heads/${branch}`];
+// Pushes the named branch, not HEAD: HEAD may be another branch by the time you confirm.
+function pushArgs(branch, { remote = 'origin', ref = branch, fork = false } = {}) {
+  return ['push', ...(fork ? [] : ['-u']), remote, `refs/heads/${branch}:refs/heads/${ref}`];
+}
+
+// Where the branch goes, refusing a protected branch on one of your remotes. (A fork's own
+// "main" is fine: the pull request may come from it.)
+async function pushTarget(root, branch) {
+  const target = await g.pushTarget(root, branch);
+  if (target.ref === branch || !protectedBranches().includes(target.ref)) return target;
+  const urls = (await g.git(root, ['config', '--get-regexp', '^remote\\..*\\.url$']).catch(() => '')).split('\n').map((l) => l.slice(l.indexOf(' ') + 1));
+  if (urls.includes(target.remote) || (await g.remoteNames(root)).includes(target.remote)) {
+    throw new Error(`${branch} would be pushed to ${target.ref} on ${target.label}, and ${target.ref} is a protected branch (gitCompass.protectedBranches). Git Compass will not push it.`);
+  }
+  return target;
+}
+
+// What gh pr create needs as --head: "<owner>:<branch>" when the branch is on a fork.
+async function headFor(root, target) {
+  const main = await g.remoteName(root);
+  if (target.remote === main) return target.ref;
+  const ownerOf = async (remote) => {
+    const url = (await g.git(root, ['remote', 'get-url', remote]).catch(() => remote)).trim();
+    return views.remoteLabel(url).path.split('/')[0];
+  };
+  const [owner, mainOwner] = await Promise.all([ownerOf(target.remote), ownerOf(main)]);
+  return owner && owner !== mainOwner ? `${owner}:${target.ref}` : target.ref;
 }
 
 function splitList(text) {
@@ -153,31 +178,42 @@ function commitBullets(commits) {
 
 async function baseOptions(root, branch) {
   const bases = await g.resolveBases(root);
-  const remotes = (await g.git(root, ['for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/remotes/origin']).catch(() => ''))
+  const remote = await g.remoteName(root);
+  const remotes = (await g.git(root, ['for-each-ref', '--sort=-committerdate', '--format=%(refname:lstrip=2)', `refs/remotes/${remote}`]).catch(() => ''))
     .split('\n')
-    .filter((r) => r && r !== 'origin' && !r.endsWith('/HEAD') && r !== `origin/${branch}` && !bases.includes(r));
+    .filter((r) => r && !r.endsWith('/HEAD') && r !== `${remote}/${branch}` && !bases.includes(r));
   return [...bases, ...remotes];
 }
 
-async function remoteSha(root, branch) {
-  try {
-    return (await g.git(root, ['ls-remote', '--exit-code', '--heads', 'origin', branch])).split('\t')[0].trim();
-  } catch {
-    return '';
-  }
+// Whether the branch has to be pushed, and the commit the remote has now ('' when it is new).
+async function pushState(root, branch, target) {
+  const { remote, ref } = target || (await pushTarget(root, branch));
+  const [published, local] = await Promise.all([g.remoteSha(root, remote, ref), g.git(root, ['rev-parse', `refs/heads/${branch}`]).then((s) => s.trim())]);
+  return { needed: published !== local, published, tip: local };
 }
 
 async function needsPush(root, branch) {
-  const [remote, local] = await Promise.all([remoteSha(root, branch), g.git(root, ['rev-parse', 'HEAD']).then((s) => s.trim())]);
-  return remote !== local;
+  return (await pushState(root, branch)).needed;
 }
 
 async function confirm(message, detail, action) {
   return (await vscode.window.showWarningMessage(message, { modal: true, detail }, action)) === action;
 }
 
-async function pushBranch(root, branch) {
-  await g.remote(root, pushArgs(branch), (repo) => repo.push('origin', branch, true), gitEdit);
+async function pushBranch(root, branch, target) {
+  const args = pushArgs(branch, target);
+  await g.remote(root, args, (repo) => repo.push(target.remote, args[args.length - 1], !target.fork), gitEdit);
+}
+
+// The checks covered one commit; anything added since then has not been looked at.
+async function requireChecked(root, branch, tip) {
+  const now = (await g.git(root, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]).catch(() => '')).trim();
+  if (now !== tip) throw new Error(`${branch} changed after it was checked, so nothing was pushed. Push again to include the new commits.`);
+}
+
+async function requireStillOn(root, branch) {
+  const now = await currentBranchName(root);
+  if (now !== branch) throw new Error(`This form is for ${branch}, but you are now on ${now || 'no branch'}. Switch back to ${branch}, or run Create Pull Request again.`);
 }
 
 async function submitPullRequest(root, branch, form) {
@@ -185,16 +221,20 @@ async function submitPullRequest(root, branch, form) {
   if (!title) throw new Error('Add a title.');
   if (!form.base) throw new Error('Choose a base branch.');
   checkPushAllowed(branch, form.base);
+  await requireStillOn(root, branch);
   const k = await forge.kind(root);
-  if (await needsPush(root, branch)) {
-    if (!(await prePush.gate(root, branch))) return undefined;
+  const target = await pushTarget(root, branch);
+  const { needed, published, tip } = await pushState(root, branch, target);
+  if (needed) {
+    if (!(await prePush.gate(root, branch, { target, published, tip }))) return undefined;
     const go = await confirm(
-      `Push ${branch} to origin and create the pull request?`,
-      `Runs: git ${pushArgs(branch).join(' ')}\nThen creates a pull request ${branch} → ${baseName(form.base)}. Git Compass never force-pushes; if origin has commits you don't, the push stops and nothing is created.`,
+      `Push ${branch} to ${target.label} and create the pull request?`,
+      `Runs: git ${pushArgs(branch, { ...target, remote: target.label }).join(' ')}\nThen creates a pull request ${branch} → ${baseName(form.base)}. Git Compass never force-pushes; if ${target.label} has commits you don't, the push stops and nothing is created.`,
       'Push and Continue'
     );
     if (!go) return undefined;
-    await pushBranch(root, branch);
+    await requireChecked(root, branch, tip);
+    await pushBranch(root, branch, target);
   }
   const extras = [form.draft ? 'Draft' : '', splitList(form.reviewers).length ? `Reviewers: ${splitList(form.reviewers).join(', ')}` : '', form.labels ? `Labels: ${form.labels}` : ''].filter(Boolean).join('\n');
   const what = forge.noun(k);
@@ -205,14 +245,14 @@ async function submitPullRequest(root, branch, form) {
   );
   if (!ok) return undefined;
   if (k === 'gitlab') {
-    const out = await forge.glab(root, forge.glabCreateArgs({ base: form.base, head: branch, title, body: String(form.body || ''), draft: !!form.draft, reviewers: form.reviewers, labels: form.labels }));
+    const out = await forge.glab(root, forge.glabCreateArgs({ base: form.base, head: target.ref, title, body: String(form.body || ''), draft: !!form.draft, reviewers: form.reviewers, labels: form.labels }));
     return forge.lastUrl(out);
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-compass-pr-'));
   const bodyFile = path.join(dir, 'body.md');
   fs.writeFileSync(bodyFile, String(form.body || ''));
   try {
-    const out = await ghRunner(root, prCreateArgs({ base: form.base, head: branch, title, bodyFile, draft: !!form.draft, reviewers: form.reviewers, labels: form.labels }));
+    const out = await ghRunner(root, prCreateArgs({ base: form.base, head: await headFor(root, target), title, bodyFile, draft: !!form.draft, reviewers: form.reviewers, labels: form.labels }));
     return out.trim().split('\n').pop();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -409,7 +449,7 @@ async function openCreateForm(root) {
   const branch = await currentBranchName(root);
   checkPushAllowed(branch);
   const bases = await baseOptions(root, branch);
-  if (!bases.length) throw new Error('No branch on origin to target. Push a base branch first, or set gitCompass.baseBranches.');
+  if (!bases.length) throw new Error('No branch to target. Push a base branch first, or set gitCompass.baseBranches.');
   const base = bases[0];
   const template = findPrTemplate(root);
   const p = await prefill(root, branch, base, template);
@@ -420,6 +460,7 @@ async function openCreateForm(root) {
     init: { type: 'init', repo: path.basename(root), branch, bases, base, ...p, draft: g.config().get('pr.defaultDraft', false), aiEnabled: aiEnabled(), gitlab: (await forge.kind(root)) === 'gitlab' },
   };
   if (panel) {
+    panel.title = `Create Pull Request: ${branch}`;
     panel.reveal();
     panel.webview.postMessage(panelState.init);
     return panel;
@@ -451,7 +492,7 @@ async function afterLocalMerge(root, error, successMessage) {
   const s = await readState(root);
   if (s.files.length) {
     await vscode.commands.executeCommand('gitCompass.views.conflicts.focus');
-    vscode.window.showWarningMessage(`${s.op ? s.op.label : 'Merge'}: ${s.files.length} file${s.files.length === 1 ? '' : 's'} need resolving. Resolve them in the Conflicts view, then Continue.`);
+    vscode.window.showWarningMessage(`${s.op ? s.op.label : 'Merge'}: ${s.files.length} file${s.files.length === 1 ? '' : 's'} ${s.files.length === 1 ? 'needs' : 'need'} resolving. Resolve ${s.files.length === 1 ? 'it' : 'them'} in the Conflicts view, then ${s.op ? 'Continue' : 'commit the result'}.`);
     return 'conflicts';
   }
   throw error;
@@ -483,7 +524,7 @@ async function updateFromBase(root) {
   const base = (await g.resolveBases(root))[0];
   if (!base) throw new Error('No base branch found. Set gitCompass.baseBranches.');
   await requireClean(root, 'update from the base branch');
-  if (base.startsWith('origin/')) await g.fetchRef(root, baseName(base), gitEdit);
+  if (base.startsWith(`${await g.remoteName(root)}/`)) await g.fetchRef(root, baseName(base), gitEdit);
   let error;
   try {
     await gitEdit(root, mergeArgs('default', base));
@@ -528,6 +569,16 @@ async function mergePullRequest(node) {
   return args;
 }
 
+// After checking out a fork's pull request: when the CLI tracked the fork without marking it
+// as the place to push to, mark it, so Push Current Branch updates the pull request.
+async function rememberFork(root) {
+  const branch = await currentBranchName(root);
+  if (!branch) return;
+  const read = async (key) => (await g.git(root, ['config', '--get', `branch.${branch}.${key}`]).catch(() => '')).trim();
+  const tracked = await read('remote');
+  if (tracked && tracked !== '.' && tracked !== (await g.remoteName(root)) && !(await read('pushRemote'))) await g.git(root, ['config', `branch.${branch}.pushRemote`, tracked]);
+}
+
 async function resolvePrConflicts(node) {
   const { root, pr } = node;
   const ok = await confirm(
@@ -539,10 +590,11 @@ async function resolvePrConflicts(node) {
   await requireClean(root, 'check out the pull request');
   const k = pr.forge || (await forge.kind(root));
   await (k === 'gitlab' ? forge.glab : ghRunner)(root, forge.checkoutArgs(k, pr.number));
+  if (pr.isCrossRepository) await rememberFork(root);
   await g.fetchRef(root, pr.baseRefName, gitEdit);
   let error;
   try {
-    await gitEdit(root, mergeArgs('default', `origin/${pr.baseRefName}`));
+    await gitEdit(root, mergeArgs('default', `${await g.remoteName(root)}/${pr.baseRefName}`));
   } catch (e) {
     error = e;
   }
@@ -562,21 +614,21 @@ async function pushCurrentBranch(root) {
   checkPushAllowed(branch);
   const s = await readState(root);
   if (s.op || s.files.length) throw new Error('Finish or abort the merge in progress before pushing.');
-  if (!(await needsPush(root, branch))) {
-    vscode.window.showInformationMessage(`origin/${branch} is already up to date.`);
+  const target = await pushTarget(root, branch);
+  const { needed, published, tip } = await pushState(root, branch, target);
+  if (!needed) {
+    vscode.window.showInformationMessage(`${branch} on ${target.label} is already up to date.`);
     return false;
   }
-  if (!(await prePush.gate(root, branch))) return false;
-  if (!(await confirm(`Push ${branch} to origin?`, `Runs: git ${pushArgs(branch).join(' ')}\nGit Compass never force-pushes; if origin has commits you don't, the push stops.`, 'Push'))) return false;
-  await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Pushing ${branch}…` }, () => pushBranch(root, branch));
+  if (!(await prePush.gate(root, branch, { target, published, tip }))) return false;
+  if (!(await confirm(`Push ${branch} to ${target.label}?`, `Runs: git ${pushArgs(branch, { ...target, remote: target.label }).join(' ')}\nGit Compass never force-pushes; if ${target.label} has commits you don't, the push stops.`, 'Push'))) return false;
+  await requireChecked(root, branch, tip);
+  await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Pushing ${branch}…` }, () => pushBranch(root, branch, target));
   vscode.commands.executeCommand('gitCompass.refresh');
   vscode.window.showInformationMessage(`Pushed ${branch}.`);
   return true;
 }
 
-function branchRef(node) {
-  return node.branch.name;
-}
 
 function register(context) {
   const commands = {
@@ -592,13 +644,13 @@ function register(context) {
     'pr.resolveConflicts': (node) => resolvePrConflicts(node),
     'pr.pushCurrentBranch': (arg) => pushCurrentBranch(rootFromArg(arg)),
     'branch.merge': async (node) => {
-      const strategy = await vscode.window.showQuickPick(BRANCH_STRATEGIES, { title: `Merge ${branchRef(node)} into ${g.currentBranch(node.root)}` });
-      if (strategy) await mergeBranch(node.root, branchRef(node), strategy.id);
+      const strategy = await vscode.window.showQuickPick(BRANCH_STRATEGIES, { title: `Merge ${node.branch.name} into ${g.currentBranch(node.root)}` });
+      if (strategy) await mergeBranch(node.root, await g.branchRef(node.root, node.branch.name, node.ref), strategy.id);
     },
     'branch.rebaseOnto': async (node) => {
-      const ref = branchRef(node);
+      const ref = await g.branchRef(node.root, node.branch.name, node.ref);
       const cur = g.currentBranch(node.root);
-      if (!(await confirm(`Rebase ${cur} onto ${ref}?`, `Replays your commits on top of ${ref}. This rewrites ${cur}'s history: if it is already pushed, updating origin needs a force-push, which Git Compass never does for you.`, 'Rebase'))) return;
+      if (!(await confirm(`Rebase ${cur} onto ${ref}?`, `Replays your commits on top of ${ref}. This rewrites ${cur}'s history: if it is already pushed, updating the remote needs a force-push, which Git Compass never does for you.`, 'Rebase'))) return;
       await rebaseOnto(node.root, ref);
     },
     'branch.updateFromBase': (arg) => updateFromBase(rootFromArg(arg)),
@@ -624,6 +676,8 @@ module.exports = {
   setGhRunner,
   checkPushAllowed,
   pushArgs,
+  pushTarget,
+  headFor,
   prCreateArgs,
   prMergeArgs,
   prWarnings,
