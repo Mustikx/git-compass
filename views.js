@@ -1,5 +1,6 @@
 const vscode = require('vscode');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const g = require('./git');
@@ -321,7 +322,7 @@ function toTreeItem(node) {
       return item;
     }
     case 'remote': {
-      const item = new vscode.TreeItem(node.name, node.name === 'origin' ? T.Expanded : T.Collapsed);
+      const item = new vscode.TreeItem(node.name, node.main ? T.Expanded : T.Collapsed);
       const { host, path: repoPath } = remoteLabel(node.url);
       item.description = repoPath;
       item.tooltip = node.url;
@@ -441,8 +442,14 @@ async function nodeChildren(node) {
     case 'branchFolder':
       return node.children;
     case 'stash': {
-      const changes = g.parseNameStatus(await g.git(node.root, ['stash', 'show', '--name-status', node.stash.ref]));
-      return changes.map((change) => fileNode('stashFile', { root: node.root, stash: node.stash }, change));
+      const { root, stash } = node;
+      const [tracked, untracked] = await Promise.all([
+        // Not "stash show": with stash.showIncludeUntracked it lists untracked files as well.
+        g.git(root, ['diff', '--name-status', '-M', `${stash.hash}^1`, stash.hash]).then(g.parseNameStatus),
+        // Untracked files are in a third parent, which only exists when some were stashed.
+        g.git(root, ['ls-tree', '-r', '-z', '--name-only', `${stash.hash}^3`]).then((o) => o.split('\0').filter(Boolean), () => []),
+      ]);
+      return [...tracked, ...untracked.map((file) => ({ status: 'A', oldPath: file, path: file, untracked: true }))].map((change) => fileNode('stashFile', { root: node.root, stash: node.stash }, change));
     }
     case 'compare':
       return compareGroups(node);
@@ -465,7 +472,8 @@ function repoOrMessage(view) {
 
 async function unpushedCommits(root, head) {
   if (!head?.name) return { set: new Set(), upstream: undefined };
-  const upstream = head.upstream ? `${head.upstream.remote}/${head.upstream.name}` : (await g.refExists(root, `origin/${head.name}`)) ? `origin/${head.name}` : undefined;
+  const remote = await g.remoteName(root);
+  const upstream = head.upstream ? `${head.upstream.remote}/${head.upstream.name}` : (await g.refExists(root, `${remote}/${head.name}`)) ? `${remote}/${head.name}` : undefined;
   if (!upstream) return { set: undefined, upstream };
   const out = await g.git(root, ['rev-list', `${upstream}..HEAD`]);
   return { set: new Set(out.split('\n').filter(Boolean)), upstream };
@@ -495,10 +503,11 @@ async function branchesRoot(view) {
   const repo = repoOrMessage(view);
   if (!repo) return [];
   const root = repo.rootUri.fsPath;
+  // lstrip=2, not :short, which turns a branch named like a tag into "heads/<name>".
   const out = await g.git(root, [
     'for-each-ref',
     '--sort=-committerdate',
-    `--format=%(refname:short)${SEP}%(upstream:short)${SEP}%(upstream:track,nobracket)${SEP}%(committerdate:relative)${SEP}%(subject)${SEP}%(HEAD)${SEP}%(committerdate:unix)`,
+    `--format=%(refname:lstrip=2)${SEP}%(upstream:short)${SEP}%(upstream:track,nobracket)${SEP}%(committerdate:relative)${SEP}%(subject)${SEP}%(HEAD)${SEP}%(committerdate:unix)`,
     'refs/heads',
   ]);
   const branches = rows(out).map(([name, upstream, track, date, subject, head, time]) => ({ name, upstream, track: formatTrack(track), date, subject, current: head === '*', time: Number(time) || undefined }));
@@ -520,11 +529,12 @@ async function remotesRoot(view) {
     if (m) remotes.set(m[1], m[2]);
   }
   if (!remotes.size) view.tree.message = 'This repository has no remotes.';
-  return [...remotes].map(([name, url]) => ({ type: 'remote', root, name, url }));
+  const main = await g.remoteName(root);
+  return [...remotes].map(([name, url]) => ({ type: 'remote', root, name, url, main: name === main }));
 }
 
 async function remoteBranches(node) {
-  const out = await g.git(node.root, ['for-each-ref', '--sort=-committerdate', `--format=%(refname:short)${SEP}%(committerdate:relative)${SEP}%(subject)${SEP}%(committerdate:unix)`, `refs/remotes/${node.name}`]);
+  const out = await g.git(node.root, ['for-each-ref', '--sort=-committerdate', `--format=%(refname:lstrip=2)${SEP}%(committerdate:relative)${SEP}%(subject)${SEP}%(committerdate:unix)`, `refs/remotes/${node.name}`]);
   const nodes = rows(out)
     .filter(([name]) => name !== node.name && !name.endsWith('/HEAD'))
     .map(([name, date, subject, time]) => ({ type: 'branch', root: node.root, remote: true, branch: { name, date, subject, time: Number(time) || undefined }, ref: `refs/remotes/${name}`, view: 'remotes' }));
@@ -541,11 +551,21 @@ async function stashesRoot(view) {
   return stashes.map((stash) => ({ type: 'stash', root, stash }));
 }
 
+// stash@{n} is a position, and every new stash shifts it. Look up where this stash is now, so
+// a list that is out of date can never drop or pop another one.
+async function stashRef(node) {
+  const list = rows(await g.git(node.root, ['stash', 'list', '--format=%gd%x1f%H']));
+  const found = list.find(([, hash]) => hash === node.stash.hash);
+  if (found) return found[0];
+  views.stashes.refresh();
+  throw new Error('That stash is not in the list any more. Nothing was changed.');
+}
+
 async function tagsRoot(view) {
   const repo = repoOrMessage(view);
   if (!repo) return [];
   const root = repo.rootUri.fsPath;
-  const tags = rows(await g.git(root, ['for-each-ref', '--sort=-creatordate', `--format=%(refname:short)${SEP}%(creatordate:relative)${SEP}%(subject)${SEP}%(creatordate:unix)`, 'refs/tags']));
+  const tags = rows(await g.git(root, ['for-each-ref', '--sort=-creatordate', `--format=%(refname:lstrip=2)${SEP}%(creatordate:relative)${SEP}%(subject)${SEP}%(creatordate:unix)`, 'refs/tags']));
   if (!tags.length) view.tree.message = 'No tags.';
   view.tree.description = tags.length ? String(tags.length) : undefined;
   return tags.map(([name, date, subject, time]) => ({ type: 'tag', root, name, date, subject, time: Number(time) || undefined }));
@@ -672,11 +692,13 @@ async function launchpadRoot(view) {
 async function openPrWorktree(node) {
   const { root, pr } = node;
   const list = g.parseWorktrees(await g.git(root, ['worktree', 'list', '--porcelain']));
-  const existing = list.find((w) => w.branch === pr.headRefName);
   const main = list[0].path;
+  const own = path.join(path.dirname(main), `${path.basename(main)}-pr-${pr.number}`);
+  // A fork's branch name says nothing about yours: a pull request from its "main" is not your main.
+  const existing = list.find((w) => (!pr.isCrossRepository && w.branch === pr.headRefName) || (!w.prunable && g.samePath(w.path, own)));
   let target = existing?.path;
   if (!target) {
-    target = path.join(path.dirname(main), `${path.basename(main)}-pr-${pr.number}`);
+    target = own;
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Creating worktree for #${pr.number}…` }, async () => {
       if (pr.isCrossRepository) {
         await g.fetchRef(root, forge.headRef(pr.forge || 'github', pr.number));
@@ -685,12 +707,13 @@ async function openPrWorktree(node) {
       }
       await g.fetchRef(root, pr.headRefName);
       const local = await g.refExists(root, `refs/heads/${pr.headRefName}`);
-      await g.git(root, local ? ['worktree', 'add', '--end-of-options', target, pr.headRefName] : ['worktree', 'add', '--track', '-b', pr.headRefName, '--end-of-options', target, `origin/${pr.headRefName}`]);
+      const remote = await g.remoteName(root);
+      await g.git(root, local ? ['worktree', 'add', '--end-of-options', target, pr.headRefName] : ['worktree', 'add', '--track', '-b', pr.headRefName, '--end-of-options', target, `${remote}/${pr.headRefName}`]);
     });
     views.worktrees.refresh();
   }
   const open = await vscode.window.showInformationMessage(
-    `${existing ? 'Already checked out' : 'Worktree ready'} for #${pr.number} at ${target}.${existing ? '' : ' Install dependencies there before starting apps.'}`,
+    `${existing ? 'Already checked out' : 'Worktree ready'} for #${pr.number} at ${target}.${existing ? ' Commits added to it since then are not pulled in.' : ' Install dependencies there before starting apps.'}`,
     'Open in New Window'
   );
   if (open) await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(target), { forceNewWindow: true });
@@ -724,6 +747,57 @@ async function fileHistoryRoot(view) {
   return nodes;
 }
 
+// The lines start..end of the working file as line numbers in HEAD, from a -U0 diff of the
+// two. Undefined when all of them are new.
+function headLines(diff, start, end) {
+  const hunks = [...String(diff).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map((m) => ({
+    old: Number(m[1]),
+    oldCount: m[2] === undefined ? 1 : Number(m[2]),
+    now: Number(m[3]),
+    nowCount: m[4] === undefined ? 1 : Number(m[4]),
+  }));
+  let first = Infinity;
+  let last = -Infinity;
+  const add = (from, to) => {
+    first = Math.min(first, from);
+    last = Math.max(last, to);
+  };
+  for (let line = start; line <= end; line++) {
+    let shift = 0;
+    let changed;
+    for (const h of hunks) {
+      // A pure deletion sits after line h.now, so it only moves the lines below it.
+      if (line < h.now || (!h.nowCount && line === h.now)) break;
+      if (line < h.now + h.nowCount) {
+        changed = h;
+        break;
+      }
+      shift += h.oldCount - h.nowCount;
+    }
+    if (!changed) add(line + shift, line + shift);
+    else if (changed.oldCount) add(changed.old, changed.old + changed.oldCount - 1);
+  }
+  return last < first ? undefined : { start: first, end: last };
+}
+
+// What changed between HEAD and the file as it is now, including edits that are not saved.
+async function workingDiff(line) {
+  const doc = (vscode.workspace.textDocuments || []).find((d) => d.uri.toString() === line.uri.toString());
+  const args = ['-U0', '--no-color', '--no-ext-diff'];
+  if (!doc?.isDirty) return g.git(line.root, ['diff', ...args, 'HEAD', '--', `:(literal)${line.rel}`]).catch(() => '');
+  const committed = await g.git(line.root, ['show', `HEAD:${line.rel}`]).catch(() => undefined);
+  if (committed === undefined) return '';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-compass-line-'));
+  try {
+    const file = path.join(dir, 'HEAD');
+    fs.writeFileSync(file, committed.replace(/\r\n/g, '\n'));
+    // --no-index exits with 1 when the files differ; the diff is still on stdout.
+    return await g.git(line.root, ['diff', '--no-index', ...args, '--', file, '-'], { input: doc.getText().replace(/\r\n/g, '\n') }).catch((e) => e.stdout || '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function lineHistoryRoot(view) {
   const line = state.line;
   if (!line) {
@@ -733,9 +807,15 @@ async function lineHistoryRoot(view) {
   }
   view.tree.description = `${path.basename(line.rel)}:${line.end > line.start ? `${line.start}–${line.end}` : line.start}`;
   const limit = limitFor('lineHistory');
+  // git log -L counts lines in HEAD, so uncommitted edits above the cursor have to be taken out.
+  const at = headLines(await workingDiff(line), line.start, line.end);
+  if (!at) {
+    view.tree.message = 'These lines are not committed yet.';
+    return [];
+  }
   let commits;
   try {
-    commits = await g.logCommits(line.root, [`-L${line.start},${line.end}:${line.rel}`, '-s', `-n${limit + 1}`]);
+    commits = await g.logCommits(line.root, [`-L${at.start},${at.end}:${line.rel}`, '-s', `-n${limit + 1}`]);
   } catch (e) {
     view.tree.message = /no path|has only|does not exist|unknown revision/i.test(e.message) ? 'These lines are not committed yet.' : e.message;
     return [];
@@ -791,7 +871,7 @@ async function openChanges(node) {
     case 'stashFile': {
       const ch = node.change;
       const left = ch.status === 'A' ? g.refUri(node.root, ch.path, '') : g.refUri(node.root, ch.oldPath, `${node.stash.hash}^1`);
-      const right = ch.status === 'D' ? g.refUri(node.root, ch.path, '') : g.refUri(node.root, ch.path, node.stash.hash);
+      const right = ch.status === 'D' ? g.refUri(node.root, ch.path, '') : g.refUri(node.root, ch.path, ch.untracked ? `${node.stash.hash}^3` : node.stash.hash);
       return g.openDiff(left, right, `${path.basename(ch.path)} (${node.stash.ref})`);
     }
     case 'uncommitted':
@@ -834,13 +914,13 @@ async function newWorktree() {
   const branch = (
     await vscode.window.showInputBox({
       title: 'Create Worktree',
-      prompt: 'Branch name. An existing local or origin branch is checked out; a new name is created.',
+      prompt: 'Branch name. An existing local or remote branch is checked out; a new name is created.',
       placeHolder: 'feat/my-change',
       validateInput: (v) => (/^\S+$/.test(v.trim()) ? undefined : 'Enter a branch name without spaces'),
     })
   )?.trim();
   if (!branch) return;
-  const exists = (await g.refExists(root, `refs/heads/${branch}`)) || (await g.refExists(root, `origin/${branch}`));
+  const exists = (await g.refExists(root, `refs/heads/${branch}`)) || (await g.refExists(root, `${await g.remoteName(root)}/${branch}`));
   let base;
   if (!exists) {
     const bases = await g.resolveBases(root);
@@ -1010,7 +1090,7 @@ function register(context) {
       for (const v of Object.values(views)) v.emitter.fire();
     },
     openChanges: openChanges,
-    openFileAtRevision: (node) => vscode.window.showTextDocument(g.refUri(node.root, changeOf(node).path, node.commit.hash), { preview: true }),
+    openFileAtRevision: (node) => vscode.commands.executeCommand('vscode.open', g.refUri(node.root, changeOf(node).path, node.commit.hash), { preview: true }),
     compareWithWorking: (node) => {
       const ch = changeOf(node);
       return g.openDiff(g.refUri(node.root, ch.path, node.commit.hash), g.fileUri(node.root, node.currentRel || ch.path), `${path.basename(ch.path)} (${node.commit.short} ↔ Working Tree)`, {});
@@ -1033,7 +1113,7 @@ function register(context) {
       await vscode.window.withProgress({ location: { viewId: VIEW[node.view] } }, () => g.git(node.root, ['switch', '--end-of-options', name]));
       refreshAll();
     },
-    'branch.compare': (node) => addComparison(node.root, node.branch.name),
+    'branch.compare': async (node) => addComparison(node.root, await g.branchRef(node.root, node.branch.name, node.ref)),
     'branch.delete': deleteBranch,
     'tag.compare': (node) => addComparison(node.root, node.name),
     'tag.delete': async (node) => {
@@ -1042,16 +1122,16 @@ function register(context) {
       views.tags.refresh();
     },
     'stash.apply': async (node) => {
-      await g.git(node.root, ['stash', 'apply', node.stash.ref]);
+      await g.git(node.root, ['stash', 'apply', node.stash.hash]);
       views.stashes.refresh();
     },
     'stash.pop': async (node) => {
-      await g.git(node.root, ['stash', 'pop', node.stash.ref]);
+      await g.git(node.root, ['stash', 'pop', await stashRef(node)]);
       views.stashes.refresh();
     },
     'stash.drop': async (node) => {
-      if (!(await confirm(`Drop ${node.stash.ref}?`, `${node.stash.subject}\n\nA dropped stash cannot be restored from here.`, 'Drop'))) return;
-      await g.git(node.root, ['stash', 'drop', node.stash.ref]);
+      if (!(await confirm(`Drop the stash "${node.stash.subject.replace(/^(WIP on|On) [^:]+: /, '')}"?`, `${node.stash.ref} · ${node.stash.subject}\n\nA dropped stash cannot be restored from here.`, 'Drop'))) return;
+      await g.git(node.root, ['stash', 'drop', await stashRef(node)]);
       views.stashes.refresh();
     },
     'compare.dismiss': (node) => {
@@ -1159,4 +1239,4 @@ function addSearch(root, label, query, args) {
   return focus('search');
 }
 
-module.exports = { register, refreshAll, addSearch, gh, VIEW, views, View, msg, icon, plural, commitNodes, toTreeItem, limitFor, confirm, deletedBranches, rememberDeletedBranch, forgetDeletedBranch, shortAgo, commitType, remoteLabel, groupBranches, SEARCH_MODES, formatTrack, relativeDate, checksState, classifyPr, groupLaunchpad };
+module.exports = { register, refreshAll, headLines, addSearch, gh, VIEW, views, View, msg, icon, plural, commitNodes, toTreeItem, limitFor, confirm, deletedBranches, rememberDeletedBranch, forgetDeletedBranch, shortAgo, commitType, remoteLabel, groupBranches, SEARCH_MODES, formatTrack, relativeDate, checksState, classifyPr, groupLaunchpad };

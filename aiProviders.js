@@ -78,7 +78,7 @@ function settings() {
       promptInput: c.get('ai.cli.promptInput', 'stdin') === 'argument' ? 'argument' : 'stdin',
     },
     openaiCompatible: { baseUrl: (c.get('ai.openaiCompatible.baseUrl', 'https://api.openai.com/v1') || '').trim(), model: (c.get('ai.openaiCompatible.model', '') || '').trim() },
-    anthropic: { baseUrl: (c.get('ai.anthropic.baseUrl', 'https://api.anthropic.com') || '').trim(), model: (c.get('ai.anthropic.model', '') || '').trim() },
+    anthropic: { baseUrl: (c.get('ai.anthropic.baseUrl', 'https://api.anthropic.com') || '').trim(), model: (c.get('ai.anthropic.model', '') || '').trim(), maxTokens: Math.max(256, Math.floor(Number(c.get('ai.anthropic.maxTokens', 8192)) || 8192)) },
     vscodeLm: { vendor: (c.get('ai.vscodeLm.vendor', '') || '').trim(), family: (c.get('ai.vscodeLm.family', '') || '').trim() },
     apiKeyEnvVar: (c.get('ai.apiKeyEnvVar', '') || '').trim(),
     maxContextChars: Math.max(1000, Number(c.get('ai.maxContextChars', 120000)) || 120000),
@@ -262,24 +262,33 @@ function buildOpenAiRequest({ baseUrl, model, key, system, user }) {
   return { url: `${baseUrl.replace(/\/+$/, '')}/chat/completions`, init: { method: 'POST', headers, body: JSON.stringify({ model, messages }) } };
 }
 
+// Half an answer must not pass for a whole one: it could replace a file or lose findings.
+class CutOffError extends Error {
+  constructor(hint) {
+    super(`The answer was cut off because it reached the output limit, so it was not used. ${hint}`);
+  }
+}
+
 function parseOpenAiResponse(json) {
+  if (json?.choices?.[0]?.finish_reason === 'length') throw new CutOffError('Try a smaller change, or a model with a larger output limit.');
   const content = json?.choices?.[0]?.message?.content;
   const text = Array.isArray(content) ? content.map((p) => (typeof p === 'string' ? p : p?.text || '')).join('') : content;
   if (typeof text !== 'string' || !text.trim()) throw new Error('The model returned an empty answer.');
   return text.trim();
 }
 
-function buildAnthropicRequest({ baseUrl, model, key, system, user }) {
+function buildAnthropicRequest({ baseUrl, model, key, system, user, maxTokens = 8192 }) {
   if (!model) throw new Error('Set "gitCompass.ai.anthropic.model" to a model ID from Anthropic.');
   if (!key) throw new Error('No Anthropic API key is stored. Run "Git Compass: Set AI API Key".');
   const base = baseUrl.replace(/\/+$/, '');
   const url = /\/v1$/.test(base) ? `${base}/messages` : `${base}/v1/messages`;
-  const body = { model, max_tokens: 4096, messages: [{ role: 'user', content: user }] };
+  const body = { model, max_tokens: maxTokens, messages: [{ role: 'user', content: user }] };
   if (system) body.system = system;
   return { url, init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' }, body: JSON.stringify(body) } };
 }
 
 function parseAnthropicResponse(json) {
+  if (['max_tokens', 'model_context_window_exceeded'].includes(json?.stop_reason)) throw new CutOffError('Try a smaller change, or raise "gitCompass.ai.anthropic.maxTokens".');
   const text = (json?.content || [])
     .filter((b) => b?.type === 'text')
     .map((b) => b.text)
@@ -320,7 +329,7 @@ async function httpComplete(request, parse, { token, timeoutMs, key, fetchImpl =
   } catch (e) {
     if (cancelled) throw new CancelledError();
     if (timedOut) throw new Error(`${host} did not answer within ${Math.round(timeoutMs / 1000)}s.`);
-    if (e instanceof CancelledError) throw e;
+    if (e instanceof CancelledError || e instanceof CutOffError) throw e;
     if (e.name === 'AbortError') throw new CancelledError();
     const cause = e.cause?.code ? ` (${e.cause.code})` : '';
     throw new Error(redact(/returned \d{3}/.test(e.message) || /not JSON|empty answer|Set "gitCompass/.test(e.message) ? e.message : `Could not reach ${host}${cause}: ${e.message}`, [key]));
@@ -631,5 +640,6 @@ module.exports = {
   PROVIDERS,
   DEFAULT_SYSTEM,
   CancelledError,
+  CutOffError,
   AiNotConfiguredError,
 };

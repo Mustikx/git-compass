@@ -2,7 +2,7 @@ const { vscode, state, reset, makeRepo, createContext } = require('./helpers/vsc
 const { createRepo } = require('./helpers/repo');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { parseBlame, parseDiffHunks, relativeTime, heatBuckets, gutterLabel, lineInfo } = require('../editor');
+const { parseBlame, parseDiffHunks, relativeTime, heatBuckets, gutterLabel, lineInfo, codeLensProvider } = require('../editor');
 
 let repo;
 const sha = {};
@@ -98,5 +98,33 @@ test('blame options skip whitespace and the ignore-revs file only when asked and
     assert.deepEqual(blameOptions(root, cfg({ 'blame.ignoreRevsFile': '/etc/hosts' })), []);
   } finally {
     fsx.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CodeLens shows the author row once until it changes', async () => {
+  const r = createRepo();
+  try {
+    // Like a Dockerfile, where every instruction is reported as a function.
+    r.write('Dockerfile', 'FROM a\nWORKDIR /b\nCOPY c\nRUN d\n');
+    r.git('add', '-A');
+    r.git('commit', '-q', '--author=Ann <ann@example.com>', '-m', 'ann');
+    r.write('Dockerfile', 'FROM a\nWORKDIR /b\nARG x\nARG y\nARG z\nCOPY c\nRUN d\n');
+    reset();
+    state.repos = [makeRepo(r.root)];
+    await require('../git').getGitApi();
+    const lines = 7;
+    const uri = vscode.Uri.file(require('path').join(r.root, 'Dockerfile'));
+    const doc = { uri, version: 1, isDirty: false, lineCount: lines, offsetAt: () => 60, getText: () => '' };
+    // Out of order on purpose: symbol providers do not have to sort.
+    const symbols = [...Array(lines).keys()].reverse().map((i) => ({ kind: vscode.SymbolKind.Function, range: new vscode.Range(i, 0, i, 5) }));
+    state.commands.set('vscode.executeDocumentSymbolProvider', async () => symbols);
+    const lenses = await codeLensProvider.provideCodeLenses(doc, { isCancellationRequested: false });
+    const authors = lenses.filter((l) => l.command.command === 'gitCompass.blame.showAuthors');
+    assert.deepEqual(authors.map((l) => [l.range.start.line, l.command.title]), [[0, '1 author (Ann)'], [2, '1 author (You)'], [5, '1 author (Ann)']]);
+    assert.equal(lenses.length, 6);
+    assert.equal(lenses[2].command.title, 'You, uncommitted changes');
+  } finally {
+    reset();
+    r.cleanup();
   }
 });

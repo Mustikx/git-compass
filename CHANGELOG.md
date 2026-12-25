@@ -7,6 +7,65 @@ All notable changes to Git Compass are listed here. The format follows [Keep a C
 ### Fixed
 - Show a friendly message in Launchpad when a repository's remotes do not point to GitHub or GitLab.
 
+## [1.2.2] - 2026-12-24
+
+This release makes pushing, stashes, identities and the pre-push checks safer, and fixes more than twenty bugs. Updating is recommended for everyone, especially if you create pull requests from VS Code.
+
+### Highlights
+- **Pushing is safer.** The Create Pull Request form can no longer push the wrong branch, and only the commits that were checked are pushed.
+- **Pre-push checks catch more secrets**, including ones a later commit removed, and stop blaming you for your teammates' commits.
+- **Images show as images** in diffs and older revisions.
+- **Any remote name works**, not only `origin`.
+
+### Added
+- Images open side by side in diffs, and as images in older revisions.
+- Stashes list their untracked files.
+- Remotes that are not called `origin` work everywhere: the base branch, pull requests, pushing, worktrees and Clean Up Branches.
+- AI review and Start Review work with GitLab merge requests.
+- New setting `gitCompass.ai.anthropic.maxTokens`: the longest answer to ask the Anthropic API for. The default is 8192 tokens, up from 4096.
+
+### Changed
+- Branches are pushed where git itself would push them: the branch's own push remote, then `remote.pushDefault`, then the remote it tracks. Before, everything went to `origin`. The confirmation always names the destination.
+- When the pre-push checks cannot run, Git Compass says so and asks before pushing. Before, it pushed without telling you.
+- **All repositories** in Switch Git Identity now also applies to the repository you are in: its own name and email, and the previous identity's SSH key, are removed. Other repositories keep theirs.
+- Squashed commits are signed when `commit.gpgSign` is on.
+
+### Fixed
+
+**Pushing and pull requests**
+- If you switched branches while the Create Pull Request form was open, the new branch's commits were pushed to the first one. The form now stops and tells you.
+- If a branch gets new commits while you are confirming a push, nothing is pushed until those are checked too.
+- After you resolve conflicts on a pull request from a fork, **Push Current Branch** updates the fork instead of creating a branch on `origin`.
+- Pull requests from forks open in their own worktree, also the second time and when the fork's branch is called `main`.
+- A branch is no longer reported as pushed because another one ends with the same name, such as `login` and `fix/login`.
+
+**Pre-push checks**
+- They find secrets that a later commit removed (these are still in the history you push), that came in with a merge commit, that are in files git treats as binary, or that are only on another remote or on a main branch you have not pushed.
+- They no longer report commits and debug code that came in by merging the base branch.
+- A `=======` heading underline in Markdown and similar files is not a conflict marker.
+
+**Stashes, history and diffs**
+- Drop and Pop could act on the wrong stash when a new one was added while the list or the confirmation was open.
+- Line History shows the right line when there are uncommitted lines above it.
+- Open diffs against HEAD or a branch reload after you commit.
+- CodeLens no longer repeats the same author row on every line in files such as Dockerfiles.
+
+**Git identities**
+- Switching identity no longer deletes an SSH command you set yourself. It is kept, and put back after you use an identity with its own key.
+- "You" in blame follows a new identity straight away.
+
+**AI**
+- Answers cut off at the model's output limit are refused, so a conflict suggestion cannot save half a file. This works for the Anthropic and OpenAI-compatible providers; command-line tools and VS Code language models do not report it.
+- Suggested files keep their last newline, and files too large to send whole are refused.
+- Generate Commit Message works for the first commit of a repository.
+
+**Everything else**
+- With several repositories open, opening the graph or a form no longer switches the side bar and status bar to the first one.
+- Branches that share a name with a tag open, merge and compare correctly.
+- After a conflicting squash merge, Git Compass says to commit the result instead of pointing to Continue.
+- The `log.showSignature` git setting no longer garbles the graph and the Recovery view.
+- The base branch is found as soon as it exists, without a refresh.
+
 ## [1.2.1] - 2026-12-05
 
 ### Changed
@@ -165,7 +224,8 @@ First public preview.
 - An enable setting for every view and feature.
 - Disabled in untrusted workspaces. Runs on the workspace side in remote setups.
 
-[Unreleased]: https://github.com/prashanthviru/git-compass/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/prashanthviru/git-compass/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/prashanthviru/git-compass/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/prashanthviru/git-compass/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/prashanthviru/git-compass/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/prashanthviru/git-compass/compare/v1.0.0...v1.1.0

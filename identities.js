@@ -198,7 +198,7 @@ async function currentIdentity(root) {
     readConfig(root, 'user.email', 'local'),
     readConfig(root, 'user.name', 'local'),
     readConfig(root, 'core.sshCommand', 'local'),
-    readConfig(root, 'remote.origin.url'),
+    g.remoteName(root).then((name) => readConfig(root, `remote.${name}.url`)),
   ]);
   return { name, email, scope: localEmail || localName ? 'repository' : 'global', sshCommand: ssh, origin };
 }
@@ -207,18 +207,54 @@ function sameIdentity(identity, current) {
   return !!identity && !!current.email && identity.email.toLowerCase() === current.email.toLowerCase() && identity.name === current.name;
 }
 
+const OWN_SSH = 'gitcompass.sshCommand';
+const PREVIOUS_SSH = 'gitcompass.previousSshCommand';
+
+// Sets or removes the identity's SSH key for one repository. An SSH command somebody set
+// themselves is never lost: it is kept, or put aside while an identity with a key is used.
+async function applySshKey(root, identity) {
+  const set = (key, value) => g.git(root, ['config', '--local', key, value]);
+  const unset = (key) => g.git(root, ['config', '--local', '--unset-all', key]).catch(() => {});
+  const [now, own, previous] = await Promise.all(['core.sshCommand', OWN_SSH, PREVIOUS_SSH].map((key) => readConfig(root, key, 'local')));
+  // Versions before 1.2.2 did not record the command, so also recognise it by its key.
+  const ours = !!now && (now === own || identities().some((i) => i.sshKey && sshCommandFor(i.sshKey) === now));
+  // Changed or removed by hand since: what was put aside is out of date and must not come back.
+  if (!ours) for (const key of [OWN_SSH, PREVIOUS_SSH]) await unset(key);
+  if (identity.sshKey) {
+    const command = sshCommandFor(identity.sshKey);
+    if (now && !ours && now !== command) await set(PREVIOUS_SSH, now);
+    await set('core.sshCommand', command);
+    await set(OWN_SSH, command);
+    return 'SSH key set for this repository';
+  }
+  if (!now) return undefined;
+  if (!ours) return "this repository's own SSH command was kept";
+  if (previous) await set('core.sshCommand', previous);
+  else await unset('core.sshCommand');
+  await unset(OWN_SSH);
+  await unset(PREVIOUS_SSH);
+  return previous ? "this repository's own SSH command is back" : undefined;
+}
+
 async function applyIdentity(root, identity, scope = 'repository', { switchGithub = true } = {}) {
   const flag = scope === 'global' ? '--global' : '--local';
   await g.git(root, ['config', flag, 'user.name', identity.name]);
   await g.git(root, ['config', flag, 'user.email', identity.email]);
   const notes = [];
-  if (scope !== 'global') {
-    if (identity.sshKey) {
-      await g.git(root, ['config', '--local', 'core.sshCommand', sshCommandFor(identity.sshKey)]);
-      notes.push('SSH key set for this repository');
-    } else {
-      await g.git(root, ['config', '--local', '--unset', 'core.sshCommand']).catch(() => {});
+  if (scope === 'global') {
+    // A name or email set in this repository would still win over the global one.
+    const local = await Promise.all(['user.name', 'user.email'].map((key) => readConfig(root, key, 'local')));
+    if (local.some(Boolean)) {
+      for (const key of ['user.name', 'user.email']) await g.git(root, ['config', '--local', '--unset-all', key]).catch(() => {});
+      notes.push("removed this repository's own name and email so it follows along");
     }
+    // Nor may it keep pushing with the key of the identity it had before.
+    const before = await readConfig(root, 'core.sshCommand', 'local');
+    if (!identity.sshKey || before !== sshCommandFor(identity.sshKey)) await applySshKey(root, {});
+    if ((await readConfig(root, 'core.sshCommand', 'local')) !== before) notes.push("removed the previous identity's SSH key from this repository");
+  } else {
+    const note = await applySshKey(root, identity);
+    if (note) notes.push(note);
   }
   if (switchGithub && identity.githubAccount) {
     const gh = await ghAccounts(true);
@@ -285,6 +321,7 @@ async function offerFix(root, rule, current) {
 
 async function use(root, identity, scope) {
   const notes = await applyIdentity(root, identity, scope);
+  require('./editor').refreshUser();
   vscode.window.showInformationMessage(
     `Committing as ${identity.name} <${identity.email}> ${scope === 'global' ? 'in all repositories' : 'in this repository'}${notes.length ? ` · ${notes.join(' · ')}` : ''}.`
   );
@@ -296,7 +333,7 @@ async function pickScope(identity) {
   const pick = await vscode.window.showQuickPick(
     [
       { label: '$(repo) This repository', description: 'Recommended', scope: 'repository' },
-      { label: '$(globe) All repositories', description: 'Sets your global git config', scope: 'global' },
+      { label: '$(globe) All repositories', description: 'Sets your global git config, and removes the identity set for this repository. Others keep theirs', scope: 'global' },
     ],
     { title: `Use ${identity.label} for…` }
   );

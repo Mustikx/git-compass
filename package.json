@@ -2,7 +2,7 @@
   "name": "git-compass",
   "displayName": "Git Compass: Git Graph, Blame, History & PR Launchpad",
   "description": "Free Git toolkit: commit graph, blame, file and line history, worktrees, undo for any Git mistake, a GitHub and GitLab pull request Launchpad and optional AI commit messages. Works on private repos, no account needed.",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "publisher": "Prashanthviru",
   "author": {
     "name": "Prashanth",
@@ -71,7 +71,8 @@
   },
   "main": "./extension.js",
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onFileSystem:git-compass"
   ],
   "extensionDependencies": [
     "vscode.git"
@@ -2164,6 +2165,12 @@
             "type": "string",
             "default": "",
             "description": "Anthropic model ID to use."
+          },
+          "gitCompass.ai.anthropic.maxTokens": {
+            "type": "number",
+            "default": 8192,
+            "minimum": 256,
+            "description": "Longest answer to ask the Anthropic API for, in tokens. Raise it when answers are cut off; it cannot be higher than your model's output limit."
           },
           "gitCompass.ai.vscodeLm.vendor": {
             "type": "string",
