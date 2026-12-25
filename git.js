@@ -232,9 +232,11 @@ function refreshRevisions() {
   revisionEmitter.fire(moved.map((uri) => ({ type: vscode.FileChangeType.Changed, uri })));
 }
 
+// Serves a whole commit as a read-only diff. The path is /<hash>/<short hash>.diff, so the
+// tab has a short name.
 const commitProvider = {
   async provideTextDocumentContent(uri) {
-    const hash = /^\/([0-9a-f]{4,64})\.diff$/i.exec(uri.path)?.[1];
+    const hash = /^\/([0-9a-f]{4,64})\/[0-9a-f]+\.diff$/i.exec(uri.path)?.[1];
     const root = uri.query;
     if (!hash) return undefined;
     const api = await getGitApi();
@@ -501,7 +503,7 @@ async function commitFiles(root, hash) {
 
 async function showWholeCommit(root, hash) {
   commitPreviewRoots.add(root);
-  const uri = vscode.Uri.from({ scheme: COMMIT_SCHEME, path: `/${hash}.diff`, query: root });
+  const uri = vscode.Uri.from({ scheme: COMMIT_SCHEME, path: `/${hash}/${hash.slice(0, 7)}.diff`, query: root });
   const doc = await vscode.workspace.openTextDocument(uri);
   await vscode.window.showTextDocument(doc, { preview: true });
 }

@@ -119,7 +119,7 @@ test('showWholeCommit opens the git show output as a read-only diff', async (t) 
   });
   const open = t.mock.method(vscode.workspace, 'openTextDocument', async (uri) => {
     assert.ok(uri instanceof vscode.Uri, 'expected a URI instead of untitled document options');
-    assert.match(uri.path, /\.diff$/);
+    assert.equal(uri.path, `/${shas.second}/${shas.second.slice(0, 7)}.diff`);
     const provider = providers.get(uri.scheme);
     assert.ok(provider, 'expected a registered content provider');
     const content = await provider.provideTextDocumentContent(uri);
@@ -136,6 +136,8 @@ test('showWholeCommit opens the git show output as a read-only diff', async (t) 
   const [uri] = open.mock.calls[0].arguments;
   const provider = providers.get(uri.scheme);
   assert.equal(await provider.provideTextDocumentContent(uri), expected);
+  const notAHash = vscode.Uri.from({ scheme: uri.scheme, path: '/--output=x/abcdef1.diff', query: repo.root });
+  assert.equal(await provider.provideTextDocumentContent(notAHash), undefined);
   const otherRoot = vscode.Uri.from({ scheme: uri.scheme, path: uri.path, query: os.tmpdir() });
   assert.equal(await provider.provideTextDocumentContent(otherRoot), undefined);
 });
