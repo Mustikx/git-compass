@@ -11,6 +11,10 @@ let glabRunner;
 let ghRunner;
 let gitlabUser;
 
+const NO_REMOTES = 'This repository has no remotes yet. Launchpad shows pull requests for repositories on GitHub or GitLab.';
+const NO_FORGE_REMOTE =
+  "Launchpad shows pull requests for repositories on GitHub or GitLab. This repository's remotes point somewhere else, or to a server you are not signed in to. For your own server, run gh auth login or glab auth login, and set gitCompass.launchpad.provider to gitlab if it runs GitLab.";
+
 function run(cmd, cwd, args, missing) {
   return new Promise((resolve, reject) => {
     execFile(cmd, args, { cwd, maxBuffer: 32 * 1024 * 1024, windowsHide: true, env: { ...process.env, GLAB_NO_PROMPT: '1', NO_COLOR: '1' } }, (err, stdout, stderr) => {
@@ -110,7 +114,7 @@ async function gitlabUsername(root) {
 }
 
 // The three lists Launchpad needs: authored by me, waiting for my review, assigned to me.
-async function listForLaunchpad(root, ghFields) {
+async function requestLists(root, ghFields) {
   if ((await kind(root)) === 'gitlab') {
     const user = await gitlabUsername(root);
     const list = (flag) => glab(root, ['mr', 'list', `--${flag}`, user, '--per-page', '100', '--output', 'json']).then((out) => (JSON.parse(out || '[]') || []).map(mapMergeRequest));
@@ -120,9 +124,19 @@ async function listForLaunchpad(root, ghFields) {
   return Promise.all([list(['--author', '@me']), list(['--search', 'review-requested:@me']), list(['--search', 'assignee:@me'])]);
 }
 
+async function listForLaunchpad(root, ghFields) {
+  try {
+    return await requestLists(root, ghFields);
+  } catch (err) {
+    if (/no git remotes found/i.test(err.message)) throw new Error(NO_REMOTES);
+    if (/none of the git remotes .* point to a known (GitHub|GitLab) host/i.test(err.message)) throw new Error(NO_FORGE_REMOTE);
+    throw err;
+  }
+}
+
 // Pull or merge requests waiting for my review.
 async function listReviewRequests(root, ghFields) {
-  if ((await kind(root)) === 'gitlab') return (await listForLaunchpad(root, ghFields))[1];
+  if ((await kind(root)) === 'gitlab') return (await requestLists(root, ghFields))[1];
   return JSON.parse(await gh(root, ['pr', 'list', '--search', 'review-requested:@me', '--state', 'open', '--json', ghFields, '--limit', '50']));
 }
 
