@@ -80,7 +80,7 @@ test('Launchpad shows a friendly message for an unsupported remote', async () =>
   try {
     const [node] = await children('launchpad');
     assert.equal(node.type, 'message');
-    assert.equal(item('launchpad', node).label, "Launchpad shows pull requests for repositories on GitHub or GitLab. This repository's remotes point somewhere else.");
+    assert.match(item('launchpad', node).label, /^Launchpad shows pull requests for repositories on GitHub or GitLab\./);
   } finally {
     forge.setRunners();
     delete state.config['gitCompass.launchpad.provider'];

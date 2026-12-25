@@ -93,17 +93,32 @@ test('listForLaunchpad uses gh for GitHub', async () => {
   assert.deepEqual(calls, ['--author @me', '--search review-requested:@me', '--search assignee:@me']);
 });
 
-test('only Launchpad translates a non-GitHub remote error', async () => {
-  const raw = 'none of the git remotes configured for this repository point to a known GitHub host';
-  forge.setRunners({ gh: async () => { throw new Error(raw); } });
+test('only Launchpad translates errors about remotes', async () => {
+  const fail = (message) => async () => {
+    throw new Error(message);
+  };
+  const launchpad = () => forge.listForLaunchpad('/tmp', 'number');
+  const unknownHost = (name) => `none of the git remotes configured for this repository point to a known ${name} host. To tell gh about a new host, please use \`gh auth login\``;
+  const friendly = /^Error: Launchpad shows pull requests for repositories on GitHub or GitLab\..*gh auth login or glab auth login.*gitCompass\.launchpad\.provider/;
+  const kept = async (runner, message, call = launchpad) => {
+    forge.setRunners({ [runner]: fail(message) });
+    await assert.rejects(call(), (err) => err.message === message);
+  };
+
   state.config['gitCompass.launchpad.provider'] = 'github';
-  await assert.rejects(forge.listForLaunchpad('/tmp', 'number'), /Launchpad shows pull requests for repositories on GitHub or GitLab/);
-  await assert.rejects(forge.gh('/tmp', ['pr', 'checkout', '1']), (err) => err.message === raw);
-  forge.setRunners({ gh: async () => { throw new Error('HTTP 502 Bad Gateway'); } });
-  await assert.rejects(forge.listForLaunchpad('/tmp', 'number'), (err) => err.message === 'HTTP 502 Bad Gateway');
+  forge.setRunners({ gh: fail(unknownHost('GitHub')) });
+  await assert.rejects(launchpad(), friendly);
+  forge.setRunners({ gh: fail('no git remotes found') });
+  await assert.rejects(launchpad(), /^Error: This repository has no remotes yet\./);
+  await kept('gh', 'none of the git remotes configured for this repository correspond to the GH_HOST environment variable. Try adding a matching remote or unsetting the variable.');
+  await kept('gh', 'HTTP 502 Bad Gateway');
+  await kept('gh', unknownHost('GitHub'), () => forge.gh('/tmp', ['pr', 'checkout', '1']));
+
   state.config['gitCompass.launchpad.provider'] = 'gitlab';
-  forge.setRunners({ glab: async () => { throw new Error('no git remotes found for this repository'); } });
-  await assert.rejects(forge.listForLaunchpad('/tmp', 'number'), /Launchpad shows pull requests for repositories on GitHub or GitLab/);
-  forge.setRunners({ glab: async () => { throw new Error('Install the GitLab CLI (glab) and run glab auth login to see merge requests.'); } });
-  await assert.rejects(forge.listForLaunchpad('/tmp', 'number'), /Install the GitLab CLI/);
+  forge.setRunners({ glab: fail(unknownHost('GitLab')) });
+  await assert.rejects(launchpad(), friendly);
+  forge.setRunners({ glab: fail('no git remotes found') });
+  await assert.rejects(launchpad(), /^Error: This repository has no remotes yet\./);
+  await kept('glab', 'Install the GitLab CLI (glab) and run glab auth login to see merge requests.');
+  await kept('glab', unknownHost('GitLab'), () => forge.listReviewRequests('/tmp', 'number'));
 });

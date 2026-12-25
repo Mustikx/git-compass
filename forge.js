@@ -11,7 +11,9 @@ let glabRunner;
 let ghRunner;
 let gitlabUser;
 
-const NO_FORGE_REMOTE = "Launchpad shows pull requests for repositories on GitHub or GitLab. This repository's remotes point somewhere else.";
+const NO_REMOTES = 'This repository has no remotes yet. Launchpad shows pull requests for repositories on GitHub or GitLab.';
+const NO_FORGE_REMOTE =
+  "Launchpad shows pull requests for repositories on GitHub or GitLab. This repository's remotes point somewhere else, or to a server you are not signed in to. For your own server, run gh auth login or glab auth login, and set gitCompass.launchpad.provider to gitlab if it runs GitLab.";
 
 function run(cmd, cwd, args, missing) {
   return new Promise((resolve, reject) => {
@@ -112,24 +114,29 @@ async function gitlabUsername(root) {
 }
 
 // The three lists Launchpad needs: authored by me, waiting for my review, assigned to me.
+async function requestLists(root, ghFields) {
+  if ((await kind(root)) === 'gitlab') {
+    const user = await gitlabUsername(root);
+    const list = (flag) => glab(root, ['mr', 'list', `--${flag}`, user, '--per-page', '100', '--output', 'json']).then((out) => (JSON.parse(out || '[]') || []).map(mapMergeRequest));
+    return Promise.all([list('author'), list('reviewer'), list('assignee')]);
+  }
+  const list = (extra) => gh(root, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', ghFields, ...extra]).then(JSON.parse);
+  return Promise.all([list(['--author', '@me']), list(['--search', 'review-requested:@me']), list(['--search', 'assignee:@me'])]);
+}
+
 async function listForLaunchpad(root, ghFields) {
   try {
-    if ((await kind(root)) === 'gitlab') {
-      const user = await gitlabUsername(root);
-      const list = (flag) => glab(root, ['mr', 'list', `--${flag}`, user, '--per-page', '100', '--output', 'json']).then((out) => (JSON.parse(out || '[]') || []).map(mapMergeRequest));
-      return await Promise.all([list('author'), list('reviewer'), list('assignee')]);
-    }
-    const list = (extra) => gh(root, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', ghFields, ...extra]).then(JSON.parse);
-    return await Promise.all([list(['--author', '@me']), list(['--search', 'review-requested:@me']), list(['--search', 'assignee:@me'])]);
+    return await requestLists(root, ghFields);
   } catch (err) {
-    if (/none of the git remotes|no git remotes found/i.test(err.message)) throw new Error(NO_FORGE_REMOTE);
+    if (/no git remotes found/i.test(err.message)) throw new Error(NO_REMOTES);
+    if (/none of the git remotes .* point to a known (GitHub|GitLab) host/i.test(err.message)) throw new Error(NO_FORGE_REMOTE);
     throw err;
   }
 }
 
 // Pull or merge requests waiting for my review.
 async function listReviewRequests(root, ghFields) {
-  if ((await kind(root)) === 'gitlab') return (await listForLaunchpad(root, ghFields))[1];
+  if ((await kind(root)) === 'gitlab') return (await requestLists(root, ghFields))[1];
   return JSON.parse(await gh(root, ['pr', 'list', '--search', 'review-requested:@me', '--state', 'open', '--json', ghFields, '--limit', '50']));
 }
 

@@ -5,7 +5,7 @@ All notable changes to Git Compass are listed here. The format follows [Keep a C
 ## [Unreleased]
 
 ### Fixed
-- Show a friendly message in Launchpad when a repository's remotes do not point to GitHub or GitLab.
+- Launchpad explains what to do when a repository has no remotes, or when they do not point to a GitHub or GitLab server you are signed in to. Before, it showed a cut-off error from the command line tool.
 
 ## [1.2.2] - 2026-12-24
 
